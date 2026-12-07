@@ -70,6 +70,49 @@ fn vocabulary_dump_writes_yaml() {
     assert_eq!(stdout_text(&out), written);
 }
 
+fn init_and_index(ws: &std::path::Path) {
+    for args in [&["init"][..], &["index"][..]] {
+        let out = run_kbmeta(ws, args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            stderr_text(&out)
+        );
+    }
+}
+
+#[test]
+fn vocabulary_diff_is_read_only() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    init_and_index(ws.path());
+    let file = ws.path().join("proposed.yaml");
+    std::fs::write(
+        &file,
+        "version: 1\ntechnologies:\n  groups:\n    Git:\n      aliases:\n        - git scm\n",
+    )
+    .unwrap();
+    let before = stdout_text(&run_kbmeta(ws.path(), &["vocabulary", "dump"]));
+    let out = run_kbmeta(ws.path(), &["vocabulary", "diff", file.to_str().unwrap()]);
+    assert!(out.status.success(), "diff failed: {}", stderr_text(&out));
+    let text = stdout_text(&out);
+    assert!(text.contains("+ technologies: Git"), "{text}");
+    let after = stdout_text(&run_kbmeta(ws.path(), &["vocabulary", "dump"]));
+    assert_eq!(before, after);
+}
+
+#[test]
+fn vocabulary_diff_rejects_invalid() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    init_and_index(ws.path());
+    let file = ws.path().join("bad.yaml");
+    std::fs::write(&file, "version: 2\n").unwrap();
+    let out = run_kbmeta(ws.path(), &["vocabulary", "diff", file.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let err = stderr_text(&out);
+    assert!(err.contains("version"), "{err}");
+    assert!(err.contains("invalid vocabulary file: 1 errors"), "{err}");
+}
+
 #[test]
 fn index_and_scan_report_expected_counts() {
     let ws = fixture_to_tempdir("kb_minimal");

@@ -3,11 +3,11 @@
 //! Pure module (no I/O, no database). See the vocabulary search aliases design,
 //! section 6, for the format and validation rules.
 
-// parse/validation (and ValidationError) are consumed only by Tasks 4/5 (diff, import).
+// Task 5 (import) will consume the remaining accessors (`Namespace::sql`).
 #![allow(dead_code)]
 
 use okf::yaml::{Mapping, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 
 /// A metadata namespace that can carry alias groups.
@@ -478,6 +478,153 @@ fn validate_namespace(ns: Namespace, data: &NamespaceGroups, errors: &mut Vec<Va
     }
 }
 
+/// One difference between the stored groups and a proposed document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Change {
+    AddedGroup {
+        ns: Namespace,
+        canonical: String,
+    },
+    RemovedGroup {
+        ns: Namespace,
+        canonical: String,
+    },
+    /// Same key, different display.
+    RenamedGroup {
+        ns: Namespace,
+        from: String,
+        to: String,
+    },
+    AddedAlias {
+        ns: Namespace,
+        canonical: String,
+        alias: String,
+    },
+    RemovedAlias {
+        ns: Namespace,
+        canonical: String,
+        alias: String,
+    },
+    RenamedAlias {
+        ns: Namespace,
+        canonical: String,
+        from: String,
+        to: String,
+    },
+}
+
+/// Compares groups and aliases by case-folded key; `no_aliases` is ignored.
+/// Order: namespace, canonical key, alias key.
+pub fn diff(current: &GroupDocument, proposed: &GroupDocument) -> Vec<Change> {
+    let mut changes = Vec::new();
+    for ns in Namespace::ALL {
+        let old: BTreeMap<String, &Group> = current
+            .get(ns)
+            .groups
+            .iter()
+            .map(|g| (term_key(&g.canonical), g))
+            .collect();
+        let new: BTreeMap<String, &Group> = proposed
+            .get(ns)
+            .groups
+            .iter()
+            .map(|g| (term_key(&g.canonical), g))
+            .collect();
+        let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        for key in keys {
+            match (old.get(key), new.get(key)) {
+                (None, Some(g)) => changes.push(Change::AddedGroup {
+                    ns,
+                    canonical: g.canonical.clone(),
+                }),
+                (Some(g), None) => changes.push(Change::RemovedGroup {
+                    ns,
+                    canonical: g.canonical.clone(),
+                }),
+                (Some(a), Some(b)) => {
+                    if a.canonical != b.canonical {
+                        changes.push(Change::RenamedGroup {
+                            ns,
+                            from: a.canonical.clone(),
+                            to: b.canonical.clone(),
+                        });
+                    }
+                    diff_aliases(ns, b, a, &mut changes);
+                }
+                (None, None) => {}
+            }
+        }
+    }
+    changes
+}
+
+fn diff_aliases(ns: Namespace, new: &Group, old: &Group, changes: &mut Vec<Change>) {
+    let by_key = |g: &Group| -> BTreeMap<String, String> {
+        g.aliases.iter().map(|a| (term_key(a), a.clone())).collect()
+    };
+    let old_aliases = by_key(old);
+    let new_aliases = by_key(new);
+    let keys: BTreeSet<&String> = old_aliases.keys().chain(new_aliases.keys()).collect();
+    for key in keys {
+        let canonical = new.canonical.clone();
+        match (old_aliases.get(key), new_aliases.get(key)) {
+            (None, Some(alias)) => changes.push(Change::AddedAlias {
+                ns,
+                canonical,
+                alias: alias.clone(),
+            }),
+            (Some(alias), None) => changes.push(Change::RemovedAlias {
+                ns,
+                canonical,
+                alias: alias.clone(),
+            }),
+            (Some(a), Some(b)) if a != b => changes.push(Change::RenamedAlias {
+                ns,
+                canonical,
+                from: a.clone(),
+                to: b.clone(),
+            }),
+            _ => {}
+        }
+    }
+}
+
+/// One line per change; `no changes` when empty.
+pub fn render_diff(changes: &[Change]) -> String {
+    if changes.is_empty() {
+        return "no changes\n".to_string();
+    }
+    let mut out = String::new();
+    for change in changes {
+        let line = match change {
+            Change::AddedGroup { ns, canonical } => format!("+ {}: {canonical}", ns.yaml_key()),
+            Change::RemovedGroup { ns, canonical } => format!("- {}: {canonical}", ns.yaml_key()),
+            Change::RenamedGroup { ns, from, to } => {
+                format!("~ {}: {from} -> {to}", ns.yaml_key())
+            }
+            Change::AddedAlias {
+                ns,
+                canonical,
+                alias,
+            } => format!("+ {}: {canonical}: alias {alias}", ns.yaml_key()),
+            Change::RemovedAlias {
+                ns,
+                canonical,
+                alias,
+            } => format!("- {}: {canonical}: alias {alias}", ns.yaml_key()),
+            Change::RenamedAlias {
+                ns,
+                canonical,
+                from,
+                to,
+            } => format!("~ {}: {canonical}: alias {from} -> {to}", ns.yaml_key()),
+        };
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,5 +833,67 @@ languages:
             message: "m".into(),
         };
         assert_eq!(e.to_string(), "tags: m");
+    }
+
+    fn doc(body: &str) -> GroupDocument {
+        GroupDocument::parse(&tech(body)).unwrap()
+    }
+
+    fn lines(a: &GroupDocument, b: &GroupDocument) -> String {
+        render_diff(&diff(a, b))
+    }
+
+    #[test]
+    fn diff_empty() {
+        let a = doc("  groups:\n    Git:\n      aliases: [git scm]\n");
+        assert!(diff(&a, &a).is_empty());
+        assert_eq!(lines(&a, &a), "no changes\n");
+    }
+
+    #[test]
+    fn diff_added_and_removed_group() {
+        let a = doc("  groups:\n    Git:\n      aliases: []\n");
+        let b = doc("  groups:\n    GitHub:\n      aliases: []\n");
+        assert_eq!(
+            lines(&a, &b),
+            "- technologies: Git\n+ technologies: GitHub\n"
+        );
+    }
+
+    #[test]
+    fn diff_alias_add_remove() {
+        let a = doc("  groups:\n    Git:\n      aliases: [old]\n");
+        let b = doc("  groups:\n    Git:\n      aliases: [git scm]\n");
+        assert_eq!(
+            lines(&a, &b),
+            "+ technologies: Git: alias git scm\n- technologies: Git: alias old\n"
+        );
+    }
+
+    #[test]
+    fn diff_display_only_change() {
+        let a = doc("  groups:\n    Git:\n      aliases: [Scm]\n");
+        let b = doc("  groups:\n    GIT:\n      aliases: [scm]\n");
+        assert_eq!(
+            lines(&a, &b),
+            "~ technologies: Git -> GIT\n~ technologies: GIT: alias Scm -> scm\n"
+        );
+    }
+
+    #[test]
+    fn diff_canonical_rename_is_remove_plus_add() {
+        let a = doc("  groups:\n    Git:\n      aliases: []\n");
+        let b = doc("  groups:\n    Git SCM:\n      aliases: []\n");
+        assert_eq!(
+            lines(&a, &b),
+            "- technologies: Git\n+ technologies: Git SCM\n"
+        );
+    }
+
+    #[test]
+    fn diff_ignores_no_aliases() {
+        let a = doc("  no_aliases: [Rust]\n");
+        let b = doc("  no_aliases: [Python]\n");
+        assert!(diff(&a, &b).is_empty());
     }
 }

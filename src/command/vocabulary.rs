@@ -1,6 +1,6 @@
 use crate::command::open_db;
 use crate::database::concepts::read_groups;
-use crate::vocabulary_groups::{GroupDocument, Namespace, term_key};
+use crate::vocabulary_groups::{GroupDocument, Namespace, diff, render_diff, term_key};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -69,6 +69,26 @@ pub(crate) fn dump(root: &Path, output: Option<&Path>) -> Result<()> {
             .with_context(|| format!("failed to write {}", path.display()))?,
         None => print!("{yaml}"),
     }
+    Ok(())
+}
+
+/// Reads and validates a group file; prints each error to stderr and bails.
+pub(crate) fn load_document(input: &Path) -> Result<GroupDocument> {
+    let text = std::fs::read_to_string(input)
+        .with_context(|| format!("failed to read {}", input.display()))?;
+    GroupDocument::parse(&text).map_err(|errors| {
+        for error in &errors {
+            eprintln!("{error}");
+        }
+        anyhow::anyhow!("invalid vocabulary file: {} errors", errors.len())
+    })
+}
+
+pub(crate) fn diff_file(root: &Path, input: &Path) -> Result<()> {
+    let proposed = load_document(input)?;
+    let conn = open_db(root)?;
+    let current = read_groups(&conn)?;
+    print!("{}", render_diff(&diff(&current, &proposed)));
     Ok(())
 }
 
