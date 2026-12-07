@@ -3,9 +3,6 @@
 //! Pure module (no I/O, no database). See the vocabulary search aliases design,
 //! section 6, for the format and validation rules.
 
-// Task 5 (import) will consume the remaining accessors (`Namespace::sql`).
-#![allow(dead_code)]
-
 use okf::yaml::{Mapping, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -533,14 +530,21 @@ pub fn diff(current: &GroupDocument, proposed: &GroupDocument) -> Vec<Change> {
         let keys: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
         for key in keys {
             match (old.get(key), new.get(key)) {
-                (None, Some(g)) => changes.push(Change::AddedGroup {
-                    ns,
-                    canonical: g.canonical.clone(),
-                }),
-                (Some(g), None) => changes.push(Change::RemovedGroup {
-                    ns,
-                    canonical: g.canonical.clone(),
-                }),
+                (None, Some(g)) => {
+                    changes.push(Change::AddedGroup {
+                        ns,
+                        canonical: g.canonical.clone(),
+                    });
+                    // List the new group's aliases so reviewers see them.
+                    diff_aliases(ns, g, &empty_like(g), &mut changes);
+                }
+                (Some(g), None) => {
+                    changes.push(Change::RemovedGroup {
+                        ns,
+                        canonical: g.canonical.clone(),
+                    });
+                    diff_aliases(ns, &empty_like(g), g, &mut changes);
+                }
                 (Some(a), Some(b)) => {
                     if a.canonical != b.canonical {
                         changes.push(Change::RenamedGroup {
@@ -556,6 +560,13 @@ pub fn diff(current: &GroupDocument, proposed: &GroupDocument) -> Vec<Change> {
         }
     }
     changes
+}
+
+fn empty_like(group: &Group) -> Group {
+    Group {
+        canonical: group.canonical.clone(),
+        aliases: Vec::new(),
+    }
 }
 
 fn diff_aliases(ns: Namespace, new: &Group, old: &Group, changes: &mut Vec<Change>) {
@@ -857,6 +868,20 @@ languages:
         assert_eq!(
             lines(&a, &b),
             "- technologies: Git\n+ technologies: GitHub\n"
+        );
+    }
+
+    #[test]
+    fn diff_added_group_lists_aliases() {
+        let a = doc("  groups: {}\n");
+        let b = doc("  groups:\n    Git:\n      aliases: [scm, git scm]\n");
+        assert_eq!(
+            lines(&a, &b),
+            "+ technologies: Git\n+ technologies: Git: alias git scm\n+ technologies: Git: alias scm\n"
+        );
+        assert_eq!(
+            lines(&b, &a),
+            "- technologies: Git\n- technologies: Git: alias git scm\n- technologies: Git: alias scm\n"
         );
     }
 

@@ -30,7 +30,6 @@ pub fn read_groups(conn: &Connection) -> Result<GroupDocument> {
 }
 
 /// Replaces all stored groups with the ones in `doc`.
-#[allow(dead_code)] // consumed by Task 5 (import)
 pub fn replace_groups(tx: &Transaction, doc: &GroupDocument) -> Result<()> {
     tx.execute_batch("DELETE FROM concept_aliases; DELETE FROM concepts;")
         .context("failed to clear concept tables")?;

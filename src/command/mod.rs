@@ -93,7 +93,7 @@ pub fn execute(
             None => vocabulary::run(root),
             Some(VocabularyCommand::Dump { output }) => vocabulary::dump(root, output.as_deref()),
             Some(VocabularyCommand::Diff { input }) => vocabulary::diff_file(root, &input),
-            Some(VocabularyCommand::Import { .. }) => anyhow::bail!("not implemented yet"),
+            Some(VocabularyCommand::Import { input }) => vocabulary::import(root, &input),
         },
         Command::Cook {
             input,

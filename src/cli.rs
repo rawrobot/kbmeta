@@ -176,6 +176,14 @@ pub enum VocabularyCommand {
     /// Show differences between a YAML file and the stored groups.
     Diff { input: PathBuf },
     /// Validate and import alias groups from a YAML file.
+    ///
+    /// Import replaces ALL stored groups with the file's content; run `dump`
+    /// first and edit its output. After a successful import a snapshot is
+    /// written to `.kb/vocab/search-aliases.yaml` and the previous snapshot is
+    /// moved to `.kb/vocab/search-aliases.prev.yaml`. Keep the snapshot under
+    /// git in the knowledge-base repository. When editing by hand, quote
+    /// numeric-looking terms (e.g. "1.10"), otherwise YAML reads them as
+    /// numbers.
     Import { input: PathBuf },
 }
 

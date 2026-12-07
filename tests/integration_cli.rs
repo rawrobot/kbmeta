@@ -114,6 +114,29 @@ fn vocabulary_diff_rejects_invalid() {
 }
 
 #[test]
+fn vocabulary_import_cli() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    init_and_index(ws.path());
+    let file = ws.path().join("proposed.yaml");
+    std::fs::write(
+        &file,
+        "version: 1\ntechnologies:\n  groups:\n    Git:\n      aliases:\n        - git scm\n",
+    )
+    .unwrap();
+    let out = run_kbmeta(ws.path(), &["vocabulary", "import", file.to_str().unwrap()]);
+    assert!(out.status.success(), "import failed: {}", stderr_text(&out));
+    let text = stdout_text(&out);
+    assert!(text.contains("+ technologies: Git"), "{text}");
+    assert!(
+        text.contains("+ technologies: Git: alias git scm"),
+        "{text}"
+    );
+    let err = stderr_text(&out);
+    assert!(err.contains("search-aliases.yaml"), "{err}");
+    assert!(ws.path().join(".kb/vocab/search-aliases.yaml").exists());
+}
+
+#[test]
 fn index_and_scan_report_expected_counts() {
     let ws = fixture_to_tempdir("kb_minimal");
 

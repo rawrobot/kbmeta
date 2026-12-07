@@ -1,11 +1,11 @@
 use crate::command::open_db;
-use crate::database::concepts::read_groups;
+use crate::database::concepts::{read_groups, replace_groups};
 use crate::vocabulary_groups::{GroupDocument, Namespace, diff, render_diff, term_key};
 use anyhow::{Context, Result};
 use rusqlite::Connection;
 use serde::Serialize;
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Serialize)]
 struct VocabularyExport {
@@ -92,6 +92,52 @@ pub(crate) fn diff_file(root: &Path, input: &Path) -> Result<()> {
     Ok(())
 }
 
+const SNAPSHOT: &str = ".kb/vocab/search-aliases.yaml";
+const SNAPSHOT_PREV: &str = ".kb/vocab/search-aliases.prev.yaml";
+
+/// Writes the current dump to the snapshot path, moving any existing snapshot
+/// to the `.prev` path. Returns the snapshot path and the `.prev` path when a
+/// previous snapshot was rotated.
+fn write_snapshot(root: &Path, conn: &Connection) -> Result<(PathBuf, Option<PathBuf>)> {
+    let yaml = build_dump(conn)?.to_yaml();
+    let snapshot = root.join(SNAPSHOT);
+    let prev = root.join(SNAPSHOT_PREV);
+    let dir = snapshot.parent().expect("snapshot path has a parent");
+    std::fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
+    let rotated = if snapshot.exists() {
+        std::fs::rename(&snapshot, &prev)
+            .with_context(|| format!("failed to move snapshot to {}", prev.display()))?;
+        Some(prev)
+    } else {
+        None
+    };
+    std::fs::write(&snapshot, yaml)
+        .with_context(|| format!("failed to write {}", snapshot.display()))?;
+    Ok((snapshot, rotated))
+}
+
+/// Replaces all stored groups with the file's content, then writes a snapshot.
+/// Snapshot failures only warn: the import itself has already committed.
+pub(crate) fn import(root: &Path, input: &Path) -> Result<()> {
+    let proposed = load_document(input)?;
+    let mut conn = open_db(root)?;
+    let current = read_groups(&conn)?;
+    print!("{}", render_diff(&diff(&current, &proposed)));
+    let tx = conn.transaction()?;
+    replace_groups(&tx, &proposed)?;
+    tx.commit()?;
+    match write_snapshot(root, &conn) {
+        Ok((snapshot, rotated)) => {
+            eprintln!("snapshot written: {}", snapshot.display());
+            if let Some(prev) = rotated {
+                eprintln!("previous snapshot: {}", prev.display());
+            }
+        }
+        Err(error) => eprintln!("warning: groups imported but snapshot failed: {error:#}"),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +205,113 @@ mod tests {
         assert_eq!(ns.groups.len(), 1);
         assert_eq!(ns.groups[0].aliases, vec!["devops"]);
         assert!(ns.no_aliases.is_empty());
+    }
+
+    const A: &str = "version: 1\ntechnologies:\n  groups:\n    Git:\n      aliases:\n        - git scm\n    GitHub:\n      aliases:\n        - github.com\n";
+    const B: &str =
+        "version: 1\ntechnologies:\n  groups:\n    Git:\n      aliases:\n        - git scm\n";
+
+    fn ws() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn put(dir: &Path, name: &str, text: &str) -> PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn canon(root: &Path) -> Vec<String> {
+        let conn = open_db(root).unwrap();
+        read_groups(&conn)
+            .unwrap()
+            .get(Namespace::Technology)
+            .groups
+            .iter()
+            .map(|g| g.canonical.clone())
+            .collect()
+    }
+
+    fn snap(root: &Path) -> String {
+        std::fs::read_to_string(root.join(SNAPSHOT)).unwrap()
+    }
+
+    #[test]
+    fn import_replaces_groups() {
+        let d = ws();
+        import(d.path(), &put(d.path(), "a.yaml", A)).unwrap();
+        assert_eq!(canon(d.path()), vec!["Git", "GitHub"]);
+        import(d.path(), &put(d.path(), "b.yaml", B)).unwrap();
+        assert_eq!(canon(d.path()), vec!["Git"]);
+    }
+
+    #[test]
+    fn import_invalid_leaves_db_and_snapshot_untouched() {
+        let d = ws();
+        import(d.path(), &put(d.path(), "a.yaml", A)).unwrap();
+        let before = snap(d.path());
+        let bad = put(d.path(), "bad.yaml", "version: 2\n");
+        assert!(import(d.path(), &bad).is_err());
+        assert_eq!(canon(d.path()), vec!["Git", "GitHub"]);
+        assert_eq!(snap(d.path()), before);
+        assert!(!d.path().join(SNAPSHOT_PREV).exists());
+    }
+
+    #[test]
+    fn import_writes_snapshot_equal_to_dump() {
+        let d = ws();
+        import(d.path(), &put(d.path(), "a.yaml", A)).unwrap();
+        let conn = open_db(d.path()).unwrap();
+        assert_eq!(snap(d.path()), build_dump(&conn).unwrap().to_yaml());
+    }
+
+    #[test]
+    fn import_rotates_previous_snapshot() {
+        let d = ws();
+        import(d.path(), &put(d.path(), "a.yaml", A)).unwrap();
+        let first = snap(d.path());
+        import(d.path(), &put(d.path(), "b.yaml", B)).unwrap();
+        let prev = std::fs::read_to_string(d.path().join(SNAPSHOT_PREV)).unwrap();
+        assert_eq!(prev, first);
+        assert_ne!(snap(d.path()), first);
+    }
+
+    #[test]
+    fn import_from_snapshot_path_itself() {
+        let d = ws();
+        import(d.path(), &put(d.path(), "a.yaml", B)).unwrap();
+        let path = d.path().join(SNAPSHOT);
+        let mut edited = std::fs::read_to_string(&path).unwrap();
+        edited = edited.replace(
+            "technologies:\n  groups:\n",
+            "technologies:\n  groups:\n    Rust:\n      aliases:\n        - rustlang\n",
+        );
+        std::fs::write(&path, &edited).unwrap();
+        import(d.path(), &path).unwrap();
+        assert!(canon(d.path()).contains(&"Rust".to_string()));
+        let prev = std::fs::read_to_string(d.path().join(SNAPSHOT_PREV)).unwrap();
+        assert_eq!(prev, edited);
+        assert!(snap(d.path()).contains("Rust"));
+    }
+
+    #[test]
+    fn import_roundtrip_stable() {
+        let d = ws();
+        import(d.path(), &put(d.path(), "a.yaml", A)).unwrap();
+        let conn = open_db(d.path()).unwrap();
+        let first = build_dump(&conn).unwrap().to_yaml();
+        drop(conn);
+        import(d.path(), &put(d.path(), "dump.yaml", &first)).unwrap();
+        let conn = open_db(d.path()).unwrap();
+        assert_eq!(build_dump(&conn).unwrap().to_yaml(), first);
+    }
+
+    #[test]
+    fn import_snapshot_failure_warns() {
+        let d = ws();
+        drop(open_db(d.path()).unwrap());
+        std::fs::write(d.path().join(".kb/vocab"), "not a dir").unwrap();
+        import(d.path(), &put(d.path(), "a.yaml", A)).unwrap();
+        assert_eq!(canon(d.path()), vec!["Git", "GitHub"]);
     }
 }
