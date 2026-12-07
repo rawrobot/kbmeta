@@ -1,10 +1,10 @@
 use crate::cli::QueryFormatArg;
 use crate::command::open_db;
+use crate::query::filters::MetadataFilters;
 use crate::query::render::{
-    ALL_FIELDS, DEFAULT_TABLE_FIELDS, FIELD_PATH, CsvRenderer, FilesRenderer, JsonRenderer,
+    ALL_FIELDS, CsvRenderer, DEFAULT_TABLE_FIELDS, FIELD_PATH, FilesRenderer, JsonRenderer,
     MarkdownRenderer, QueryRenderer, QueryRow, TableRenderer,
 };
-use crate::query::filters::MetadataFilters;
 use anyhow::{Context, Result, bail};
 use rusqlite::{ToSql, params_from_iter};
 use std::collections::BTreeSet;
@@ -60,9 +60,8 @@ fn build_query(args: &QueryArgs) -> Result<(String, Vec<String>)> {
     )?;
     let (where_parts, binds) = filters.where_clauses();
 
-    let mut sql = String::from(
-        "SELECT i.id, i.path, i.title, i.doc_type, i.indexed_at_utc FROM documents i",
-    );
+    let mut sql =
+        String::from("SELECT i.id, i.path, i.title, i.doc_type, i.indexed_at_utc FROM documents i");
     if !where_parts.is_empty() {
         sql.push_str(" WHERE ");
         sql.push_str(&where_parts.join(" AND "));
@@ -82,7 +81,9 @@ fn fetch_documents(
     root: &Path,
 ) -> Result<Vec<QueryRow>> {
     let bind_refs: Vec<&dyn ToSql> = binds.iter().map(|v| v as &dyn ToSql).collect();
-    let mut stmt = conn.prepare(sql).with_context(|| "failed to prepare query")?;
+    let mut stmt = conn
+        .prepare(sql)
+        .with_context(|| "failed to prepare query")?;
     let rows = stmt
         .query_map(params_from_iter(bind_refs), |row| {
             Ok((
@@ -135,16 +136,16 @@ fn parse_fields(fields: Option<&str>, format: QueryFormatArg) -> Result<Vec<Stri
             return Ok(DEFAULT_TABLE_FIELDS
                 .iter()
                 .map(|f| (*f).to_string())
-                .collect())
+                .collect());
         }
         (None, QueryFormatArg::Table) => {
             return Ok(DEFAULT_TABLE_FIELDS
                 .iter()
                 .map(|f| (*f).to_string())
-                .collect())
+                .collect());
         }
         (None, QueryFormatArg::Json) => {
-            return Ok(ALL_FIELDS.iter().map(|f| (*f).to_string()).collect())
+            return Ok(ALL_FIELDS.iter().map(|f| (*f).to_string()).collect());
         }
         (None, QueryFormatArg::Files) => return Ok(vec![FIELD_PATH.to_string()]),
         (None, QueryFormatArg::Markdown) => return Ok(vec![FIELD_PATH.to_string()]),

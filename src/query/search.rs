@@ -472,8 +472,14 @@ mod tests {
 
     #[test]
     fn tokenize_lowercases_and_drops_stop_words() {
-        assert_eq!(tokenize("How to use SSH keys with Git"), vec!["use", "ssh", "keys", "git"]);
-        assert_eq!(tokenize("SSH key usage in Git"), vec!["ssh", "key", "usage", "git"]);
+        assert_eq!(
+            tokenize("How to use SSH keys with Git"),
+            vec!["use", "ssh", "keys", "git"]
+        );
+        assert_eq!(
+            tokenize("SSH key usage in Git"),
+            vec!["ssh", "key", "usage", "git"]
+        );
         assert_eq!(tokenize("git, GIT git"), vec!["git"]);
         assert!(tokenize("the of and").is_empty());
     }
@@ -501,7 +507,10 @@ mod tests {
         let results = search(&conn, "git", &SearchFilters::default(), 10).unwrap();
         // title exact (10) + technology exact (5)
         assert_eq!(results[0].score, 15.0);
-        let legit = results.iter().find(|r| r.path == "KB/misc/legit.md").unwrap();
+        let legit = results
+            .iter()
+            .find(|r| r.path == "KB/misc/legit.md")
+            .unwrap();
         assert_eq!(legit.score, 4.0);
     }
 
@@ -578,6 +587,10 @@ mod tests {
             vec!["KB/de/ueber.md"]
         );
         // Diacritics are not folded.
-        assert!(search(&conn, "uber", &SearchFilters::default(), 10).unwrap().is_empty());
+        assert!(
+            search(&conn, "uber", &SearchFilters::default(), 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

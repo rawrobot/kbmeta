@@ -1,14 +1,14 @@
 use crate::config::ProviderConfig;
 use crate::provider::common::{
-    build_system_prompt, build_user_prompt, normalize_chat_completions_endpoint, send_and_extract,
-    ChatMessage, ChatRequest, ChatTemplateKwargs, ResponseFormat,
+    ChatMessage, ChatRequest, ChatTemplateKwargs, ResponseFormat, build_system_prompt,
+    build_user_prompt, normalize_chat_completions_endpoint, send_and_extract,
 };
 use crate::provider::error::ProviderError;
 use crate::provider::r#trait::{MetadataProvider, Suggestion, SuggestionRules};
 use anyhow::{Context, Result};
 use log::debug;
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use std::path::Path;
 use std::time::Duration;
 
@@ -180,8 +180,8 @@ impl MetadataProvider for NvidiaProvider {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_reasoning_model, reasoning_params, DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE,
-        DEFAULT_TOP_P,
+        DEFAULT_MAX_TOKENS, DEFAULT_TEMPERATURE, DEFAULT_TOP_P, is_reasoning_model,
+        reasoning_params,
     };
 
     #[test]

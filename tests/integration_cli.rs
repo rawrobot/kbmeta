@@ -25,10 +25,18 @@ fn init_creates_kb_state_files() {
 fn vocabulary_exports_all_namespaces_including_empty_ones() {
     let ws = fixture_to_tempdir("kb_minimal");
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["vocabulary", "--format", "json"]);
-    assert!(out.status.success(), "vocabulary failed: {}", stderr_text(&out));
+    assert!(
+        out.status.success(),
+        "vocabulary failed: {}",
+        stderr_text(&out)
+    );
     let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
     assert_eq!(json["tags"], serde_json::json!([]));
     assert_eq!(json["topics"], serde_json::json!([]));
@@ -41,7 +49,11 @@ fn index_and_scan_report_expected_counts() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
     assert!(
@@ -51,7 +63,11 @@ fn index_and_scan_report_expected_counts() {
     );
 
     let scan_out = run_kbmeta(ws.path(), &["scan"]);
-    assert!(scan_out.status.success(), "scan failed: {}", stderr_text(&scan_out));
+    assert!(
+        scan_out.status.success(),
+        "scan failed: {}",
+        stderr_text(&scan_out)
+    );
 
     let scan_stdout = stdout_text(&scan_out);
     assert!(scan_stdout.contains("Scanned 3 documents"));
@@ -64,7 +80,11 @@ fn scan_fails_on_invalid_metadata_by_default() {
     let ws = fixture_to_tempdir("kb_invalid_metadata");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let scan_out = run_kbmeta(ws.path(), &["scan"]);
     assert!(!scan_out.status.success());
@@ -78,7 +98,11 @@ fn scan_skip_invalid_succeeds_with_warning() {
     let ws = fixture_to_tempdir("kb_invalid_metadata");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let scan_out = run_kbmeta(ws.path(), &["scan", "--skip-invalid"]);
     assert!(
@@ -99,7 +123,11 @@ fn scan_fails_on_missing_required_metadata_fields() {
     let ws = fixture_to_tempdir("kb_missing_required");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let scan_out = run_kbmeta(ws.path(), &["scan"]);
     assert!(!scan_out.status.success());
@@ -116,7 +144,11 @@ fn scan_skip_invalid_skips_missing_required_metadata_fields() {
     let ws = fixture_to_tempdir("kb_missing_required");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let scan_out = run_kbmeta(ws.path(), &["scan", "--skip-invalid"]);
     assert!(
@@ -139,7 +171,11 @@ fn index_strict_fails_on_invalid_metadata() {
     let ws = fixture_to_tempdir("kb_invalid_metadata");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index", "--strict"]);
     assert!(!index_out.status.success());
@@ -153,7 +189,11 @@ fn index_normalize_tags_controls_index_values() {
     let ws = fixture_to_tempdir("kb_tags_raw");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_raw = run_kbmeta(ws.path(), &["index"]);
     assert!(
@@ -185,7 +225,11 @@ fn scan_reports_stale_index_after_document_change() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
     assert!(
@@ -194,9 +238,7 @@ fn scan_reports_stale_index_after_document_change() {
         stderr_text(&index_out)
     );
 
-    let changed_doc = ws
-        .path()
-        .join("knowledge/documents/rust-tokio.md");
+    let changed_doc = ws.path().join("knowledge/documents/rust-tokio.md");
     let mut file = OpenOptions::new()
         .append(true)
         .open(&changed_doc)
@@ -205,7 +247,11 @@ fn scan_reports_stale_index_after_document_change() {
         .expect("document mutation should succeed");
 
     let scan_out = run_kbmeta(ws.path(), &["scan"]);
-    assert!(scan_out.status.success(), "scan failed: {}", stderr_text(&scan_out));
+    assert!(
+        scan_out.status.success(),
+        "scan failed: {}",
+        stderr_text(&scan_out)
+    );
 
     let scan_stdout = stdout_text(&scan_out);
     assert!(scan_stdout.contains("Scanned 3 documents"));
@@ -217,12 +263,19 @@ fn cook_writes_kb_ready_copy_without_changing_input() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let input = ws.path().join("knowledge/documents/new-note.md");
     let before = std::fs::read_to_string(&input).expect("input should be readable");
 
-    let out = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "--accept"]);
+    let out = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "--accept"],
+    );
     assert!(out.status.success(), "cook failed: {}", stderr_text(&out));
 
     let after = std::fs::read_to_string(&input).expect("input should be readable");
@@ -239,14 +292,21 @@ fn cook_writes_intermediates_when_enabled_in_config() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let cfg = ws.path().join(".kb/config.toml");
     let mut cfg_content = std::fs::read_to_string(&cfg).expect("config should be readable");
     cfg_content = cfg_content.replace("keep_intermediate = false", "keep_intermediate = true");
     std::fs::write(&cfg, cfg_content).expect("config should be writable");
 
-    let out = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "--accept"]);
+    let out = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "--accept"],
+    );
     assert!(out.status.success(), "cook failed: {}", stderr_text(&out));
 
     let interm = ws.path().join(".kb/intermediate");
@@ -260,7 +320,11 @@ fn cook_requires_accept_without_tty() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md"]);
     assert!(!out.status.success());
@@ -273,10 +337,21 @@ fn cook_short_accept_flag_works_in_batch() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
-    let out = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "-a"]);
-    assert!(out.status.success(), "cook -a failed: {}", stderr_text(&out));
+    let out = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "-a"],
+    );
+    assert!(
+        out.status.success(),
+        "cook -a failed: {}",
+        stderr_text(&out)
+    );
 
     let output = ws.path().join("knowledge/staging/New_Note.md");
     let cooked = std::fs::read_to_string(&output).expect("cooked output should be readable");
@@ -288,12 +363,26 @@ fn cook_accept_fails_on_output_collision() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
-    let first = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "-a"]);
-    assert!(first.status.success(), "first cook failed: {}", stderr_text(&first));
+    let first = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "-a"],
+    );
+    assert!(
+        first.status.success(),
+        "first cook failed: {}",
+        stderr_text(&first)
+    );
 
-    let second = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "-a"]);
+    let second = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "-a"],
+    );
     assert!(!second.status.success());
     let stderr = stderr_text(&second);
     assert!(stderr.contains("output collision:"));
@@ -305,13 +394,36 @@ fn cook_rewrite_overwrites_existing_output() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
-    let first = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "--accept"]);
-    assert!(first.status.success(), "first cook failed: {}", stderr_text(&first));
+    let first = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "--accept"],
+    );
+    assert!(
+        first.status.success(),
+        "first cook failed: {}",
+        stderr_text(&first)
+    );
 
-    let second = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "--accept", "--rewrite"]);
-    assert!(second.status.success(), "cook --rewrite failed: {}", stderr_text(&second));
+    let second = run_kbmeta(
+        ws.path(),
+        &[
+            "cook",
+            "knowledge/documents/new-note.md",
+            "--accept",
+            "--rewrite",
+        ],
+    );
+    assert!(
+        second.status.success(),
+        "cook --rewrite failed: {}",
+        stderr_text(&second)
+    );
 
     let output = ws.path().join("knowledge/staging/New_Note.md");
     let cooked = std::fs::read_to_string(&output).expect("cooked output should be readable");
@@ -323,9 +435,16 @@ fn cook_rewrite_requires_accept() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
-    let out = run_kbmeta(ws.path(), &["cook", "knowledge/documents/new-note.md", "--rewrite"]);
+    let out = run_kbmeta(
+        ws.path(),
+        &["cook", "knowledge/documents/new-note.md", "--rewrite"],
+    );
     assert!(!out.status.success());
     let stderr = stderr_text(&out);
     assert!(stderr.contains("--rewrite requires --accept"));
@@ -336,14 +455,14 @@ fn index_folders_creates_index_md_in_documents_root() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["index"]);
-    assert!(
-        out.status.success(),
-        "index failed: {}",
-        stderr_text(&out)
-    );
+    assert!(out.status.success(), "index failed: {}", stderr_text(&out));
 
     let index_path = ws.path().join("knowledge/documents/index.md");
     let content = std::fs::read_to_string(&index_path).expect("index.md should be readable");
@@ -357,16 +476,28 @@ fn index_folders_does_not_rewrite_without_flag() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let first = run_kbmeta(ws.path(), &["index"]);
-    assert!(first.status.success(), "first index failed: {}", stderr_text(&first));
+    assert!(
+        first.status.success(),
+        "first index failed: {}",
+        stderr_text(&first)
+    );
 
     let index_path = ws.path().join("knowledge/documents/index.md");
     std::fs::write(&index_path, "SENTINEL\n").expect("sentinel write should succeed");
 
     let second = run_kbmeta(ws.path(), &["index"]);
-    assert!(second.status.success(), "second index failed: {}", stderr_text(&second));
+    assert!(
+        second.status.success(),
+        "second index failed: {}",
+        stderr_text(&second)
+    );
 
     let content = std::fs::read_to_string(&index_path).expect("index.md should be readable");
     assert_eq!(content, "SENTINEL\n");
@@ -377,7 +508,11 @@ fn index_runs_rebuild_and_folder_generation() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["index"]);
     assert!(out.status.success(), "index failed: {}", stderr_text(&out));
@@ -391,7 +526,11 @@ fn index_runs_rebuild_and_folder_generation() {
 fn index_creates_subdir_sections_and_nested_indexes() {
     let ws = fixture_to_tempdir("kb_minimal");
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let docs_root = ws.path().join("knowledge/documents");
     let sub = docs_root.join("crates");
@@ -419,10 +558,18 @@ fn query_prints_matching_filenames_by_default() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
-    assert!(index_out.status.success(), "index failed: {}", stderr_text(&index_out));
+    assert!(
+        index_out.status.success(),
+        "index failed: {}",
+        stderr_text(&index_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["query", "--tag", "Rust"]);
     assert!(out.status.success(), "query failed: {}", stderr_text(&out));
@@ -436,16 +583,35 @@ fn query_json_outputs_selected_fields() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
-    assert!(index_out.status.success(), "index failed: {}", stderr_text(&index_out));
+    assert!(
+        index_out.status.success(),
+        "index failed: {}",
+        stderr_text(&index_out)
+    );
 
     let out = run_kbmeta(
         ws.path(),
-        &["query", "--lang", "rust", "--json", "--fields", "path,title,tags"],
+        &[
+            "query",
+            "--lang",
+            "rust",
+            "--json",
+            "--fields",
+            "path,title,tags",
+        ],
     );
-    assert!(out.status.success(), "query json failed: {}", stderr_text(&out));
+    assert!(
+        out.status.success(),
+        "query json failed: {}",
+        stderr_text(&out)
+    );
     let stdout = stdout_text(&out);
     assert!(stdout.contains("\"path\""));
     assert!(stdout.contains("\"title\""));
@@ -458,18 +624,44 @@ fn query_csv_outputs_header_and_rows() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
-    assert!(index_out.status.success(), "index failed: {}", stderr_text(&index_out));
+    assert!(
+        index_out.status.success(),
+        "index failed: {}",
+        stderr_text(&index_out)
+    );
 
     let out = run_kbmeta(
         ws.path(),
-        &["query", "--lang", "rust", "--format", "csv", "--fields", "path,title,type"],
+        &[
+            "query",
+            "--lang",
+            "rust",
+            "--format",
+            "csv",
+            "--fields",
+            "path,title,type",
+        ],
     );
-    assert!(out.status.success(), "query csv failed: {}", stderr_text(&out));
+    assert!(
+        out.status.success(),
+        "query csv failed: {}",
+        stderr_text(&out)
+    );
     let stdout = stdout_text(&out);
-    assert!(stdout.lines().next().unwrap_or_default().contains("path,title,type"));
+    assert!(
+        stdout
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .contains("path,title,type")
+    );
     assert!(stdout.contains("knowledge/documents/rust-tokio.md"));
 }
 
@@ -478,10 +670,18 @@ fn global_dry_run_prevents_index_writes() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["--dry-run", "index"]);
-    assert!(out.status.success(), "dry-run index failed: {}", stderr_text(&out));
+    assert!(
+        out.status.success(),
+        "dry-run index failed: {}",
+        stderr_text(&out)
+    );
 
     let stdout = stdout_text(&out);
     assert!(stdout.contains("dry-run: full rebuild would scan"));
@@ -495,17 +695,24 @@ fn index_scoped_updates_only_selected_folder_and_uses_cache() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let docs_root = ws.path().join("knowledge/documents");
     std::fs::create_dir_all(docs_root.join("alpha")).expect("alpha dir should be created");
     std::fs::create_dir_all(docs_root.join("beta")).expect("beta dir should be created");
-    std::fs::write(docs_root.join("alpha/a.md"), "# alpha\n")
-        .expect("alpha doc should be created");
+    std::fs::write(docs_root.join("alpha/a.md"), "# alpha\n").expect("alpha doc should be created");
     std::fs::write(docs_root.join("beta/b.md"), "# beta\n").expect("beta doc should be created");
 
     let first = run_kbmeta(ws.path(), &["index"]);
-    assert!(first.status.success(), "first index failed: {}", stderr_text(&first));
+    assert!(
+        first.status.success(),
+        "first index failed: {}",
+        stderr_text(&first)
+    );
     assert_eq!(read_documents_count(ws.path()), 5);
 
     std::fs::write(docs_root.join("alpha/a.md"), "# alpha\nchanged\n")
@@ -568,12 +775,23 @@ fn query_fail_empty_returns_error_on_no_match() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
-    assert!(index_out.status.success(), "index failed: {}", stderr_text(&index_out));
+    assert!(
+        index_out.status.success(),
+        "index failed: {}",
+        stderr_text(&index_out)
+    );
 
-    let out = run_kbmeta(ws.path(), &["query", "--tag", "nonexistent", "--fail-empty"]);
+    let out = run_kbmeta(
+        ws.path(),
+        &["query", "--tag", "nonexistent", "--fail-empty"],
+    );
     assert!(!out.status.success());
     let stderr = stderr_text(&out);
     assert!(stderr.contains("no documents matched filters"));
@@ -584,10 +802,18 @@ fn query_invalid_filter_fails() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let index_out = run_kbmeta(ws.path(), &["index"]);
-    assert!(index_out.status.success(), "index failed: {}", stderr_text(&index_out));
+    assert!(
+        index_out.status.success(),
+        "index failed: {}",
+        stderr_text(&index_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["query", "--tag", "rust!"]);
     assert!(!out.status.success());
@@ -600,10 +826,21 @@ fn index_dry_run_shows_scoped_paths() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
-    let out = run_kbmeta(ws.path(), &["--dry-run", "index", "--path", "knowledge/documents"]);
-    assert!(out.status.success(), "dry-run scoped index failed: {}", stderr_text(&out));
+    let out = run_kbmeta(
+        ws.path(),
+        &["--dry-run", "index", "--path", "knowledge/documents"],
+    );
+    assert!(
+        out.status.success(),
+        "dry-run scoped index failed: {}",
+        stderr_text(&out)
+    );
     let stdout = stdout_text(&out);
     assert!(stdout.contains("dry-run scope:"));
 }
@@ -613,7 +850,11 @@ fn scan_after_init_without_rebuild_reports_missing_metadata() {
     let ws = fixture_to_tempdir("kb_minimal");
 
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
 
     let out = run_kbmeta(ws.path(), &["scan"]);
     assert!(out.status.success(), "scan failed: {}", stderr_text(&out));
@@ -624,9 +865,17 @@ fn scan_after_init_without_rebuild_reports_missing_metadata() {
 fn indexed_minimal_workspace() -> tempfile::TempDir {
     let ws = fixture_to_tempdir("kb_minimal");
     let init_out = run_kbmeta(ws.path(), &["init"]);
-    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+    assert!(
+        init_out.status.success(),
+        "init failed: {}",
+        stderr_text(&init_out)
+    );
     let index_out = run_kbmeta(ws.path(), &["index"]);
-    assert!(index_out.status.success(), "index failed: {}", stderr_text(&index_out));
+    assert!(
+        index_out.status.success(),
+        "index failed: {}",
+        stderr_text(&index_out)
+    );
     ws
 }
 
@@ -638,7 +887,12 @@ fn search_json_returns_ranked_identity_fields() {
     assert!(out.status.success(), "search failed: {}", stderr_text(&out));
     let json: serde_json::Value = serde_json::from_str(&stdout_text(&out)).expect("valid json");
     let first = &json.as_array().expect("array")[0];
-    assert!(first["path"].as_str().unwrap().ends_with("knowledge/documents/rust-tokio.md"));
+    assert!(
+        first["path"]
+            .as_str()
+            .unwrap()
+            .ends_with("knowledge/documents/rust-tokio.md")
+    );
     assert_eq!(first["title"], "Rust Tokio");
     assert!(first["id"].is_i64());
     assert!(first["score"].as_f64().unwrap() > 0.0);

@@ -1,4 +1,6 @@
-use crate::document::markdown::{SourceType, detect_source_type, extract_h1, extract_source_url, generate_filename};
+use crate::document::markdown::{
+    SourceType, detect_source_type, extract_h1, extract_source_url, generate_filename,
+};
 use crate::document::noise::{is_biography_heading, is_noise_line};
 use anyhow::Result;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -23,7 +25,12 @@ pub struct CleanDocument {
 /// Deterministic cleaner interface.
 pub trait DocumentCleaner {
     /// Cleans source markdown into clear markdown while preserving technical content.
-    fn clean(&self, input: &str, input_filename: &Path, source_url: Option<&str>) -> Result<CleanDocument>;
+    fn clean(
+        &self,
+        input: &str,
+        input_filename: &Path,
+        source_url: Option<&str>,
+    ) -> Result<CleanDocument>;
 }
 
 /// Medium-specific cleaner using pulldown-cmark AST walking.
@@ -33,7 +40,11 @@ pub struct MediumCleaner;
 pub struct GenericCleaner;
 
 /// Runs source detection and applies source-specific cleaning policy.
-pub fn clean_document(input: &str, input_filename: &Path, source_url: Option<&str>) -> Result<CleanDocument> {
+pub fn clean_document(
+    input: &str,
+    input_filename: &Path,
+    source_url: Option<&str>,
+) -> Result<CleanDocument> {
     match detect_source_type(input, source_url) {
         SourceType::Medium => MediumCleaner.clean(input, input_filename, source_url),
         SourceType::Generic => GenericCleaner.clean(input, input_filename, source_url),
@@ -41,7 +52,12 @@ pub fn clean_document(input: &str, input_filename: &Path, source_url: Option<&st
 }
 
 impl DocumentCleaner for MediumCleaner {
-    fn clean(&self, input: &str, input_filename: &Path, source_url: Option<&str>) -> Result<CleanDocument> {
+    fn clean(
+        &self,
+        input: &str,
+        input_filename: &Path,
+        source_url: Option<&str>,
+    ) -> Result<CleanDocument> {
         let lines: Vec<&str> = input.lines().collect();
 
         let code_block_lines = find_code_block_lines(input);
@@ -84,7 +100,12 @@ impl DocumentCleaner for MediumCleaner {
 }
 
 impl DocumentCleaner for GenericCleaner {
-    fn clean(&self, input: &str, input_filename: &Path, source_url: Option<&str>) -> Result<CleanDocument> {
+    fn clean(
+        &self,
+        input: &str,
+        input_filename: &Path,
+        source_url: Option<&str>,
+    ) -> Result<CleanDocument> {
         let cleaned = input
             .lines()
             .map(|line| line.trim_end())
@@ -175,7 +196,10 @@ fn find_biography_line_ranges(input: &str) -> Vec<Range<usize>> {
                 let start_level = *level;
                 let mut end_event_idx = events.len();
                 for (j, e) in events.iter().enumerate().skip(i + 1) {
-                    if let Event::Start(Tag::Heading { level: next_level, .. }) = e {
+                    if let Event::Start(Tag::Heading {
+                        level: next_level, ..
+                    }) = e
+                    {
                         if *next_level <= start_level {
                             end_event_idx = j;
                             break;
@@ -215,7 +239,10 @@ fn offset_to_line_range(input: &str, range: std::ops::Range<usize>) -> Vec<usize
 
 /// Gets the byte offset of the Nth event by re-parsing.
 fn event_byte_offset(input: &str, target_index: usize) -> usize {
-    for (i, (_event, range)) in Parser::new_ext(input, Options::all()).into_offset_iter().enumerate() {
+    for (i, (_event, range)) in Parser::new_ext(input, Options::all())
+        .into_offset_iter()
+        .enumerate()
+    {
         if i == target_index {
             return range.start;
         }
@@ -329,7 +356,11 @@ mod tests {
     fn medium_policy_removes_bio_and_follow_noise() {
         let input = "# Linux Environment Variables\n\n## PATH\nThe PATH variable.\n\n## Who Am I?\nHi, I'm author.\nFollow me on Medium\n\n## HOME\nThe HOME variable.";
         let out = MediumCleaner
-            .clean(input, Path::new("article.md"), Some("https://medium.com/post"))
+            .clean(
+                input,
+                Path::new("article.md"),
+                Some("https://medium.com/post"),
+            )
             .expect("clean should succeed");
 
         assert!(out.markdown.contains("## PATH"));
@@ -341,7 +372,8 @@ mod tests {
 
     #[test]
     fn generic_policy_preserves_uncertain_sections() {
-        let input = "# Linux Environment Variables\n\n## Who Am I?\nHi, I'm author.\nFollow me on Medium\n";
+        let input =
+            "# Linux Environment Variables\n\n## Who Am I?\nHi, I'm author.\nFollow me on Medium\n";
         let out = GenericCleaner
             .clean(input, Path::new("article.md"), None)
             .expect("clean should succeed");
@@ -536,7 +568,11 @@ This variable loads a shared library before others.
 Check out my other articles on Kubernetes and Docker.
 "#;
         let out = MediumCleaner
-            .clean(input, Path::new("linux-env-vars.md"), Some("https://medium.com/@author/linux-env-vars-abc123?source=rss----def-456"))
+            .clean(
+                input,
+                Path::new("linux-env-vars.md"),
+                Some("https://medium.com/@author/linux-env-vars-abc123?source=rss----def-456"),
+            )
             .expect("clean should succeed");
 
         // Technical content preserved
@@ -629,7 +665,8 @@ Check out my other articles on Kubernetes and Docker.
 
     #[test]
     fn medium_policy_preserves_blockquote_in_content() {
-        let input = "# Title\n\n## Section\n\n> Important note.\n> Remember this.\n\nText after quote.\n";
+        let input =
+            "# Title\n\n## Section\n\n> Important note.\n> Remember this.\n\nText after quote.\n";
         let out = MediumCleaner
             .clean(input, Path::new("quote.md"), Some("https://medium.com/x"))
             .expect("clean should succeed");
@@ -643,7 +680,11 @@ Check out my other articles on Kubernetes and Docker.
         // Bio heading with no content before next heading
         let input = "# Title\n\nContent.\n\n## About the Author\n\n## HOME\nMore.\n";
         let out = MediumCleaner
-            .clean(input, Path::new("empty-bio.md"), Some("https://medium.com/x"))
+            .clean(
+                input,
+                Path::new("empty-bio.md"),
+                Some("https://medium.com/x"),
+            )
             .expect("clean should succeed");
 
         assert!(out.markdown.contains("Content."));

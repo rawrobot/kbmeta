@@ -63,7 +63,11 @@ fn render(results: &[SearchResult], format: SearchFormatArg) -> Result<()> {
         }
         SearchFormatArg::Markdown => {
             for r in results {
-                println!("- [{}](./{})", r.title.as_deref().unwrap_or("Untitled"), r.path);
+                println!(
+                    "- [{}](./{})",
+                    r.title.as_deref().unwrap_or("Untitled"),
+                    r.path
+                );
             }
         }
         SearchFormatArg::Table => print!("{}", format_table(results)),

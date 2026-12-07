@@ -106,7 +106,9 @@ impl AnswerParser for BracedJson {
                 .map(|obj| {
                     obj.keys()
                         .filter(|key| {
-                            self.required_fields.iter().any(|field| *field == key.as_str())
+                            self.required_fields
+                                .iter()
+                                .any(|field| *field == key.as_str())
                         })
                         .count()
                 })
@@ -191,15 +193,17 @@ mod tests {
 
     #[test]
     fn chain_ignores_leading_prose() {
-        let out = parse_metadata_json("Here is the result:\n{\"type\":\"Note\",\"tags\":[\"rust\"]}")
-            .expect("json after prose");
+        let out =
+            parse_metadata_json("Here is the result:\n{\"type\":\"Note\",\"tags\":[\"rust\"]}")
+                .expect("json after prose");
         assert_eq!(out["type"], "Note");
     }
 
     #[test]
     fn chain_ignores_trailing_prose_with_braces() {
-        let out = parse_metadata_json("{\"type\":\"Note\"}\nDone, and the schema is {strict} anyway.")
-            .expect("json before prose with braces");
+        let out =
+            parse_metadata_json("{\"type\":\"Note\"}\nDone, and the schema is {strict} anyway.")
+                .expect("json before prose with braces");
         assert_eq!(out["type"], "Note");
     }
 
@@ -215,8 +219,8 @@ mod tests {
 
     #[test]
     fn chain_extracts_json_fenced_block() {
-        let out = parse_metadata_json("```json\n{\"type\":\"Reference\"}\n```")
-            .expect("fenced json");
+        let out =
+            parse_metadata_json("```json\n{\"type\":\"Reference\"}\n```").expect("fenced json");
         assert_eq!(out["type"], "Reference");
     }
 

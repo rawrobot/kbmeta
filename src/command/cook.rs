@@ -1,16 +1,16 @@
 use crate::command::prelude::{
-    apply_edit, decide_action, print_yaml, CommandContext, MetadataAction,
+    CommandContext, MetadataAction, apply_edit, decide_action, print_yaml,
 };
 use crate::config::Config;
-use crate::document::metadata_block::{missing_required_fields, upsert_metadata_block, NewTerms};
+use crate::document::metadata_block::{NewTerms, missing_required_fields, upsert_metadata_block};
 use crate::pathing::resolve_from_root;
 use crate::pipeline::error::CookError;
 use crate::pipeline::{
-    rebuild_index_after_write, run_cook, write_intermediate_artifacts, CookArtifacts,
-    DefaultCleanOperation, DefaultContextOperation, DefaultSuggestOperation,
+    CookArtifacts, DefaultCleanOperation, DefaultContextOperation, DefaultSuggestOperation,
+    rebuild_index_after_write, run_cook, write_intermediate_artifacts,
 };
 use crate::provider::apply_rules;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use log::info;
 use std::fs;
 use std::io::{self, IsTerminal, Write};

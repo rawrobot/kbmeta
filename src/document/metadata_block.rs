@@ -12,11 +12,7 @@ pub fn get_string_list(fm: &okf::Frontmatter, key: &str) -> Vec<String> {
             .filter_map(|v| match *v {
                 Value::String(ref s) => {
                     let t = s.trim().to_string();
-                    if t.is_empty() {
-                        None
-                    } else {
-                        Some(t)
-                    }
+                    if t.is_empty() { None } else { Some(t) }
                 }
                 _ => v.as_display_string().map(|s| {
                     let t = s.trim().to_string();
@@ -29,11 +25,7 @@ pub fn get_string_list(fm: &okf::Frontmatter, key: &str) -> Vec<String> {
             .as_display_string()
             .map(|s| {
                 let t = s.trim().to_string();
-                if t.is_empty() {
-                    vec![]
-                } else {
-                    vec![t]
-                }
+                if t.is_empty() { vec![] } else { vec![t] }
             })
             .unwrap_or_default(),
         _ => vec![],
@@ -85,11 +77,7 @@ pub fn get_filename(fm: &okf::Frontmatter) -> Option<String> {
     match fm.get("filename") {
         Some(Value::String(s)) => {
             let t = s.trim().to_string();
-            if t.is_empty() {
-                None
-            } else {
-                Some(t)
-            }
+            if t.is_empty() { None } else { Some(t) }
         }
         _ => None,
     }
@@ -300,11 +288,7 @@ fn json_string_array(obj: &serde_json::Map<String, serde_json::Value>, key: &str
             .collect(),
         Some(serde_json::Value::String(s)) => {
             let t = s.trim().to_string();
-            if t.is_empty() {
-                vec![]
-            } else {
-                vec![t]
-            }
+            if t.is_empty() { vec![] } else { vec![t] }
         }
         _ => vec![],
     }

@@ -1,4 +1,4 @@
-use crate::document::metadata_block::{build_frontmatter, NewTerms};
+use crate::document::metadata_block::{NewTerms, build_frontmatter};
 use crate::provider::r#trait::{MetadataProvider, Suggestion, SuggestionRules};
 use anyhow::Result;
 use okf::Value;

@@ -1,6 +1,6 @@
 use crate::document::metadata_block::{
-    get_languages, get_technologies, get_topics, set_languages, set_technologies, set_topics,
-    NewTerms,
+    NewTerms, get_languages, get_technologies, get_topics, set_languages, set_technologies,
+    set_topics,
 };
 use crate::vocabulary::{VocabKind, Vocabulary};
 use std::collections::{HashMap, HashSet};
@@ -233,7 +233,7 @@ fn normalize_kebab(value: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_rules, normalize_kebab, SuggestionRules, MAX_TAGS};
+    use super::{MAX_TAGS, SuggestionRules, apply_rules, normalize_kebab};
     use crate::document::metadata_block::{build_frontmatter, get_doc_type};
     use crate::vocabulary::{VocabKind, Vocabulary};
     use std::fs;

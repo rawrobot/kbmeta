@@ -1,16 +1,16 @@
 use crate::config::Config;
-use crate::database::rebuild::{rebuild_index, RebuildOptions};
-use crate::document::cleaner::{clean_document, CleanDocument};
+use crate::database::rebuild::{RebuildOptions, rebuild_index};
+use crate::document::cleaner::{CleanDocument, clean_document};
 use crate::document::llm_context::{ContextBuilder, DefaultLlmContextBuilder, LlmContext};
 use crate::document::markdown::generate_filename_with_limit;
 use crate::document::metadata_block::{
-    get_filename, missing_required_fields, strip_transient_fields, to_yaml, upsert_metadata_block,
-    NewTerms,
+    NewTerms, get_filename, missing_required_fields, strip_transient_fields, to_yaml,
+    upsert_metadata_block,
 };
 use crate::pathing::resolve_from_root;
 use crate::pipeline::error::CookError;
-use crate::provider::{apply_rules, build_provider, MetadataProvider, Suggestion, SuggestionRules};
-use crate::vocabulary::{recheck_new_terms, Vocabulary};
+use crate::provider::{MetadataProvider, Suggestion, SuggestionRules, apply_rules, build_provider};
+use crate::vocabulary::{Vocabulary, recheck_new_terms};
 use anyhow::{Context, Result};
 use okf::Value;
 use std::fs;

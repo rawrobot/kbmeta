@@ -2,16 +2,16 @@
 pub mod cleaner;
 /// Markdown document discovery and loading utilities.
 pub mod discovery;
-/// YAML metadata block parsing types and functions.
-pub mod metadata_block;
-/// Markdown helpers for source detection and filename generation.
-pub mod markdown;
-/// Deterministic builder for reduced metadata-LLM context markdown.
-pub mod llm_context;
-/// Shared noise detection patterns used by cleaner and context builder.
-pub mod noise;
 /// Content hashing helpers used for stale-index detection.
 pub mod hashing;
+/// Deterministic builder for reduced metadata-LLM context markdown.
+pub mod llm_context;
+/// Markdown helpers for source detection and filename generation.
+pub mod markdown;
+/// YAML metadata block parsing types and functions.
+pub mod metadata_block;
+/// Shared noise detection patterns used by cleaner and context builder.
+pub mod noise;
 
 use std::path::PathBuf;
 

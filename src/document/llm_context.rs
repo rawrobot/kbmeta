@@ -148,9 +148,28 @@ fn is_structural_line(line: &str) -> bool {
 fn is_technical_line(line: &str) -> bool {
     let l = line.to_ascii_lowercase();
     let keys = [
-        "linux", "kernel", "rust", "tokio", "grpc", "http", "https", "api", "uio", "ebpf",
-        "opencv", "fpga", "cuda", "docker", "kubernetes", "shell", "path", "ld_preload",
-        "ld_library_path", "security", "protocol", "sqlite",
+        "linux",
+        "kernel",
+        "rust",
+        "tokio",
+        "grpc",
+        "http",
+        "https",
+        "api",
+        "uio",
+        "ebpf",
+        "opencv",
+        "fpga",
+        "cuda",
+        "docker",
+        "kubernetes",
+        "shell",
+        "path",
+        "ld_preload",
+        "ld_library_path",
+        "security",
+        "protocol",
+        "sqlite",
     ];
 
     keys.iter().any(|k| l.contains(k))

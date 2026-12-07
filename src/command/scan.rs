@@ -47,9 +47,7 @@ fn validate_doc_metadata(doc: &Document, skip_invalid: bool) -> DocValidation {
             CODE_MISSING_REQUIRED_FIELDS,
             recommended_missing.join(", ")
         );
-        return DocValidation::Warnings(vec![
-            (doc.path.to_string_lossy().to_string(), message),
-        ]);
+        return DocValidation::Warnings(vec![(doc.path.to_string_lossy().to_string(), message)]);
     }
 
     DocValidation::Valid
@@ -88,9 +86,7 @@ pub(crate) fn run(ctx: &CommandContext, skip_invalid: bool) -> Result<()> {
             DocValidation::Warnings(mut vws) => {
                 validation_warnings.append(&mut vws);
             }
-            DocValidation::InvalidMetadata {
-                warnings: mut vws,
-            } => {
+            DocValidation::InvalidMetadata { warnings: mut vws } => {
                 validation_warnings.append(&mut vws);
                 continue;
             }
@@ -122,10 +118,7 @@ pub(crate) fn run(ctx: &CommandContext, skip_invalid: bool) -> Result<()> {
     Ok(())
 }
 
-fn discover(
-    docs_root: &Path,
-    skip_invalid: bool,
-) -> Result<(Vec<Document>, Vec<DiscoverWarning>)> {
+fn discover(docs_root: &Path, skip_invalid: bool) -> Result<(Vec<Document>, Vec<DiscoverWarning>)> {
     if skip_invalid {
         let report = crate::document::discovery::discover_documents_lenient(docs_root)
             .with_context(|| {
@@ -137,19 +130,23 @@ fn discover(
             })?;
         Ok((report.documents, report.warnings))
     } else {
-        let docs = crate::document::discovery::discover_documents_strict(docs_root)
-            .with_context(|| {
+        let docs = crate::document::discovery::discover_documents_strict(docs_root).with_context(
+            || {
                 format!(
                     "failed to scan {} [code={}]",
                     docs_root.display(),
                     CODE_DISCOVERY_WARNING
                 )
-            })?;
+            },
+        )?;
         Ok((docs, Vec::new()))
     }
 }
 
-fn print_warnings(discovery_warnings: &[DiscoverWarning], validation_warnings: &[(String, String)]) {
+fn print_warnings(
+    discovery_warnings: &[DiscoverWarning],
+    validation_warnings: &[(String, String)],
+) {
     for warning in discovery_warnings {
         eprintln!(
             "warning [code={}]: skipped {}: {}",
@@ -161,9 +158,7 @@ fn print_warnings(discovery_warnings: &[DiscoverWarning], validation_warnings: &
     for (path, message) in validation_warnings {
         eprintln!(
             "warning [code={}]: skipped {}: {}",
-            CODE_MISSING_REQUIRED_FIELDS,
-            path,
-            message
+            CODE_MISSING_REQUIRED_FIELDS, path, message
         );
     }
 }
@@ -193,24 +188,33 @@ mod tests {
             vec![],
             vec![],
         );
-        fm.set("generated", okf::Value::Mapping({
-            let mut m = okf::yaml::Mapping::new();
-            m.insert("by", okf::Value::String("test".to_string()));
-            m
-        }));
+        fm.set(
+            "generated",
+            okf::Value::Mapping({
+                let mut m = okf::yaml::Mapping::new();
+                m.insert("by", okf::Value::String("test".to_string()));
+                m
+            }),
+        );
         fm
     }
 
     #[test]
     fn valid_metadata_returns_valid() {
         let doc = make_doc(Some(complete_metadata()));
-        assert!(matches!(validate_doc_metadata(&doc, false), DocValidation::Valid));
+        assert!(matches!(
+            validate_doc_metadata(&doc, false),
+            DocValidation::Valid
+        ));
     }
 
     #[test]
     fn missing_metadata_returns_missing() {
         let doc = make_doc(None);
-        assert!(matches!(validate_doc_metadata(&doc, false), DocValidation::MissingMetadata));
+        assert!(matches!(
+            validate_doc_metadata(&doc, false),
+            DocValidation::MissingMetadata
+        ));
     }
 
     #[test]

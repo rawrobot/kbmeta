@@ -86,7 +86,14 @@ pub fn rebuild_index(conn: &mut Connection, docs: &[Document], opts: RebuildOpti
             };
 
             insert_many(&tx, doc_id, &tags, "tags", "document_tags", "tag_id")?;
-            insert_many(&tx, doc_id, &crate::document::metadata_block::get_topics(fm), "topics", "document_topics", "topic_id")?;
+            insert_many(
+                &tx,
+                doc_id,
+                &crate::document::metadata_block::get_topics(fm),
+                "topics",
+                "document_topics",
+                "topic_id",
+            )?;
             insert_many(
                 &tx,
                 doc_id,
@@ -162,7 +169,14 @@ pub fn rebuild_index_scoped(
                 fm.tags()
             };
             insert_many(&tx, doc_id, &tags, "tags", "document_tags", "tag_id")?;
-            insert_many(&tx, doc_id, &crate::document::metadata_block::get_topics(fm), "topics", "document_topics", "topic_id")?;
+            insert_many(
+                &tx,
+                doc_id,
+                &crate::document::metadata_block::get_topics(fm),
+                "topics",
+                "document_topics",
+                "topic_id",
+            )?;
             insert_many(
                 &tx,
                 doc_id,
@@ -263,12 +277,18 @@ fn load_scoped_existing_doc_ids(
 
 fn delete_document_relations(tx: &rusqlite::Transaction<'_>, doc_id: i64) -> Result<()> {
     tx.execute("DELETE FROM document_tags WHERE document_id = ?1", [doc_id])?;
-    tx.execute("DELETE FROM document_topics WHERE document_id = ?1", [doc_id])?;
+    tx.execute(
+        "DELETE FROM document_topics WHERE document_id = ?1",
+        [doc_id],
+    )?;
     tx.execute(
         "DELETE FROM document_technologies WHERE document_id = ?1",
         [doc_id],
     )?;
-    tx.execute("DELETE FROM document_languages WHERE document_id = ?1", [doc_id])?;
+    tx.execute(
+        "DELETE FROM document_languages WHERE document_id = ?1",
+        [doc_id],
+    )?;
     tx.execute("DELETE FROM documents WHERE id = ?1", [doc_id])?;
     Ok(())
 }
@@ -319,9 +339,7 @@ fn insert_many(
         )?;
 
         tx.execute(
-            &format!(
-                "INSERT OR IGNORE INTO {link_table}(document_id, {link_col}) VALUES (?1, ?2)"
-            ),
+            &format!("INSERT OR IGNORE INTO {link_table}(document_id, {link_col}) VALUES (?1, ?2)"),
             params![document_id, vocab_id],
         )?;
     }

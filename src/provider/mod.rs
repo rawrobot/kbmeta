@@ -11,7 +11,7 @@ use crate::config::Config;
 pub use mock::MockMetadataProvider;
 pub use nvidia::NvidiaProvider;
 pub use openai_api::OpenAiApiProvider;
-pub use r#trait::{apply_rules, MetadataProvider, Suggestion, SuggestionRules};
+pub use r#trait::{MetadataProvider, Suggestion, SuggestionRules, apply_rules};
 
 /// Builds a metadata provider from runtime configuration.
 pub fn build_provider(config: &Config) -> anyhow::Result<Box<dyn MetadataProvider>> {

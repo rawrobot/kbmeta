@@ -284,8 +284,16 @@ mod tests {
     fn validate_groups_rejects_duplicate_canonical_and_values_aliases() {
         let g = GroupFile {
             tags: vec![
-                ConceptGroup { canonical: "a".into(), values: vec![], aliases: vec![] },
-                ConceptGroup { canonical: "a".into(), values: vec![], aliases: vec![] },
+                ConceptGroup {
+                    canonical: "a".into(),
+                    values: vec![],
+                    aliases: vec![],
+                },
+                ConceptGroup {
+                    canonical: "a".into(),
+                    values: vec![],
+                    aliases: vec![],
+                },
             ],
             ..Default::default()
         };

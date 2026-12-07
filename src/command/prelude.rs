@@ -55,23 +55,23 @@ impl CommandContext {
     ) -> Result<(Vec<crate::document::Document>, Vec<DiscoverWarning>)> {
         let docs_root = resolve_from_root(&self.root, &cfg.documents_root);
         if strict {
-            let docs =
-                crate::document::discovery::discover_documents_strict(&docs_root)
-                    .with_context(|| format!("failed to scan {}", docs_root.display()))?;
+            let docs = crate::document::discovery::discover_documents_strict(&docs_root)
+                .with_context(|| format!("failed to scan {}", docs_root.display()))?;
             Ok((docs, Vec::new()))
         } else {
-            let report =
-                crate::document::discovery::discover_documents_lenient(&docs_root)
-                    .with_context(|| format!("failed to scan {}", docs_root.display()))?;
+            let report = crate::document::discovery::discover_documents_lenient(&docs_root)
+                .with_context(|| format!("failed to scan {}", docs_root.display()))?;
             Ok((report.documents, report.warnings))
         }
     }
 
-    pub fn discover_docs_with_warnings(&self, cfg: &Config) -> Result<(Vec<crate::document::Document>, Vec<DiscoverWarning>)> {
+    pub fn discover_docs_with_warnings(
+        &self,
+        cfg: &Config,
+    ) -> Result<(Vec<crate::document::Document>, Vec<DiscoverWarning>)> {
         let docs_root = resolve_from_root(&self.root, &cfg.documents_root);
-        let report =
-            crate::document::discovery::discover_documents_lenient(&docs_root)
-                .with_context(|| format!("failed to scan {}", docs_root.display()))?;
+        let report = crate::document::discovery::discover_documents_lenient(&docs_root)
+            .with_context(|| format!("failed to scan {}", docs_root.display()))?;
         for warning in &report.warnings {
             eprintln!(
                 "warning: skipped {}: {}",
@@ -134,10 +134,7 @@ pub(crate) fn backup_and_write(
     if backup {
         let backup_path = out_dir.join(make_backup_filename(out_path));
         if backup_path.exists() {
-            bail!(
-                "backup collision: {} already exists",
-                backup_path.display()
-            );
+            bail!("backup collision: {} already exists", backup_path.display());
         }
         fs::write(&backup_path, original)
             .with_context(|| format!("failed to write {}", backup_path.display()))?;
@@ -207,9 +204,7 @@ pub(crate) fn apply_edit(
     }
 
     if !io::stdin().is_terminal() {
-        bail!(
-            "interactive edit requires a TTY; use --edit-file for non-interactive runs"
-        );
+        bail!("interactive edit requires a TTY; use --edit-file for non-interactive runs");
     }
 
     let editor = resolve_editor(editor_override, config_editor);
@@ -256,13 +251,11 @@ pub(crate) fn print_yaml(metadata: &okf::Frontmatter) -> Result<()> {
 }
 
 fn parse_yaml_as_frontmatter(yaml: &str) -> Result<okf::Frontmatter> {
-    let doc = okf::Document::parse(yaml)
-        .map_err(|e| anyhow::anyhow!("invalid YAML: {}", e))?;
+    let doc = okf::Document::parse(yaml).map_err(|e| anyhow::anyhow!("invalid YAML: {}", e))?;
     if !doc.frontmatter.is_empty() {
         return Ok(doc.frontmatter);
     }
-    let val = okf::Value::parse(yaml.trim())
-        .map_err(|e| anyhow::anyhow!("invalid YAML: {}", e))?;
+    let val = okf::Value::parse(yaml.trim()).map_err(|e| anyhow::anyhow!("invalid YAML: {}", e))?;
     let mapping = val
         .as_mapping()
         .ok_or_else(|| anyhow::anyhow!("edited YAML is not a mapping"))?;

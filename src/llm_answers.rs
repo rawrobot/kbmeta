@@ -57,7 +57,10 @@ fn open_answers_file(logs_dir: &Path) -> Option<std::fs::File> {
     match OpenOptions::new().create(true).append(true).open(&path) {
         Ok(file) => Some(file),
         Err(err) => {
-            eprintln!("warning: cannot open answers log file {}: {err}", path.display());
+            eprintln!(
+                "warning: cannot open answers log file {}: {err}",
+                path.display()
+            );
             None
         }
     }

@@ -1,6 +1,6 @@
 use crate::command::prelude::{CommandContext, backup_and_write};
-use crate::pipeline::{CleanOperation, DefaultCleanOperation};
 use crate::pathing::resolve_from_root;
+use crate::pipeline::{CleanOperation, DefaultCleanOperation};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;

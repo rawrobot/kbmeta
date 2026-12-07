@@ -73,7 +73,9 @@ mod tests {
 
     #[test]
     fn cook_collision_is_exit_2() {
-        let err = wrap(CookError::OutputCollision { path: PathBuf::from("a.md") });
+        let err = wrap(CookError::OutputCollision {
+            path: PathBuf::from("a.md"),
+        });
         assert_eq!(exit_code(&err), EXIT_PERMANENT);
     }
 

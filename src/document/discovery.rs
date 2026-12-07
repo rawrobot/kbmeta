@@ -1,6 +1,6 @@
-use crate::document::metadata_block::parse_markdown;
-use crate::document::hashing::sha256_hex;
 use crate::document::Document;
+use crate::document::hashing::sha256_hex;
+use crate::document::metadata_block::parse_markdown;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -26,7 +26,7 @@ pub struct DiscoverReport {
 
 /// Recursively discovers Markdown documents under `root`.
 ///
-    /// In strict mode, the first metadata parse/read error fails discovery.
+/// In strict mode, the first metadata parse/read error fails discovery.
 pub fn discover_documents_strict(root: &Path) -> Result<Vec<Document>> {
     let report = discover_impl(root, DiscoverMode::Strict)?;
     Ok(report.documents)
@@ -96,8 +96,10 @@ fn discover_impl(root: &Path, mode: DiscoverMode) -> Result<DiscoverReport> {
 }
 
 fn load_document(path: &Path) -> Result<Document> {
-    let content = fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
-    let parsed = parse_markdown(&content).with_context(|| format!("failed to parse {}", path.display()))?;
+    let content =
+        fs::read_to_string(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let parsed =
+        parse_markdown(&content).with_context(|| format!("failed to parse {}", path.display()))?;
 
     Ok(Document {
         path: path.to_path_buf(),

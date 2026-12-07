@@ -1,15 +1,15 @@
 use crate::config::ProviderConfig;
 use crate::provider::common::{
+    ChatMessage, ChatRequest, DEBUG_SYSTEM_PROMPT_LIMIT, DEBUG_USER_PROMPT_LIMIT, ResponseFormat,
     build_system_prompt, build_user_prompt, normalize_chat_completions_endpoint,
-    okf_metadata_json_schema, send_and_extract, truncate, ChatMessage, ChatRequest, ResponseFormat,
-    DEBUG_SYSTEM_PROMPT_LIMIT, DEBUG_USER_PROMPT_LIMIT,
+    okf_metadata_json_schema, send_and_extract, truncate,
 };
 use crate::provider::error::ProviderError;
 use crate::provider::r#trait::{MetadataProvider, Suggestion, SuggestionRules};
 use anyhow::{Context, Result};
 use log::debug;
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
 use std::path::Path;
 use std::time::Duration;
 

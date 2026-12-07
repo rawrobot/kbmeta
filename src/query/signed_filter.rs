@@ -34,7 +34,11 @@ impl Display for SignedFilterParseError {
                 write!(f, "invalid filter value '{}': {}", value, detail)
             }
             Self::ConflictingPrefix { value } => {
-                write!(f, "conflicting filter for '{}': cannot be both required and excluded", value)
+                write!(
+                    f,
+                    "conflicting filter for '{}': cannot be both required and excluded",
+                    value
+                )
             }
         }
     }

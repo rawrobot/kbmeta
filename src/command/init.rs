@@ -1,4 +1,4 @@
-use crate::command::prelude::{prompt_yn, CommandContext};
+use crate::command::prelude::{CommandContext, prompt_yn};
 use crate::config::Config;
 use anyhow::{Context, Result};
 use std::fs;
@@ -28,7 +28,7 @@ pub(crate) fn run(ctx: &CommandContext) -> Result<()> {
 /// Copies the controlled vocabularies from `doc/knowledge` into `.kb/vocab`
 /// when present. Missing source files are skipped silently.
 fn ensure_vocab(root: &Path) -> Result<()> {
-    use crate::vocabulary::{VocabKind, VOCAB_SOURCE_DIR, VOCAB_SUBDIR};
+    use crate::vocabulary::{VOCAB_SOURCE_DIR, VOCAB_SUBDIR, VocabKind};
 
     let source_dir = crate::pathing::resolve_from_root(root, Path::new(VOCAB_SOURCE_DIR));
     let kb_vocab_dir = crate::config::Config::kb_dir(root).join(VOCAB_SUBDIR);

@@ -163,10 +163,7 @@ mod tests {
 
     #[test]
     fn filename_from_h1() {
-        let got = generate_filename(
-            Some("Linux Environment Variables"),
-            Path::new("article.md"),
-        );
+        let got = generate_filename(Some("Linux Environment Variables"), Path::new("article.md"));
         assert_eq!(got, "Linux_Environment_Variables.md");
     }
 

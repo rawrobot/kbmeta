@@ -10,7 +10,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Handles `kbmeta index` — SQLite rebuild + folder `index.md` generation.
-pub(crate) fn run(ctx: &CommandContext, strict: bool, normalize_tags: bool, paths: &[PathBuf], rewrite: bool) -> Result<()> {
+pub(crate) fn run(
+    ctx: &CommandContext,
+    strict: bool,
+    normalize_tags: bool,
+    paths: &[PathBuf],
+    rewrite: bool,
+) -> Result<()> {
     let cfg = ctx.load_config()?;
     let docs_root = resolve_from_root(ctx.root(), &cfg.documents_root);
 
@@ -102,10 +108,7 @@ fn rebuild_scoped(
     Ok(())
 }
 
-fn discover_docs(
-    docs_root: &Path,
-    strict: bool,
-) -> Result<(Vec<Document>, Vec<DiscoverWarning>)> {
+fn discover_docs(docs_root: &Path, strict: bool) -> Result<(Vec<Document>, Vec<DiscoverWarning>)> {
     if strict {
         let docs = crate::document::discovery::discover_documents_strict(docs_root)
             .with_context(|| format!("failed to scan {}", docs_root.display()))?;
@@ -165,7 +168,11 @@ fn generate_folder_indexes(ctx: &CommandContext, docs_root: &Path, rewrite: bool
     // Documents grouped by their direct parent directory.
     let mut by_dir: BTreeMap<PathBuf, Vec<DocRow>> = BTreeMap::new();
     for doc in report.documents {
-        let Some(file_name) = doc.path.file_name().map(|s| s.to_string_lossy().to_string()) else {
+        let Some(file_name) = doc
+            .path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+        else {
             continue;
         };
         if file_name == "index.md" {
@@ -227,8 +234,7 @@ fn generate_folder_indexes(ctx: &CommandContext, docs_root: &Path, rewrite: bool
             continue;
         }
 
-        fs::create_dir_all(dir)
-            .with_context(|| format!("failed to create {}", dir.display()))?;
+        fs::create_dir_all(dir).with_context(|| format!("failed to create {}", dir.display()))?;
         fs::write(&index_path, content)
             .with_context(|| format!("failed to write {}", index_path.display()))?;
         written += 1;
@@ -325,7 +331,12 @@ fn render_index(rows: &[DocRow], subdirs: &[SubdirRow]) -> String {
                 escape_md(&sub.name),
                 escape_md(&sub.name)
             ));
-            if let Some(desc) = sub.description.as_deref().map(str::trim).filter(|d| !d.is_empty()) {
+            if let Some(desc) = sub
+                .description
+                .as_deref()
+                .map(str::trim)
+                .filter(|d| !d.is_empty())
+            {
                 out.push_str(&format!(" - {}", escape_md(desc)));
             }
             out.push('\n');
@@ -341,7 +352,11 @@ fn render_index(rows: &[DocRow], subdirs: &[SubdirRow]) -> String {
             escape_md(&row.title),
             escape_md(&row.file_name)
         ));
-        let desc = row.description.as_deref().map(str::trim).filter(|d| !d.is_empty());
+        let desc = row
+            .description
+            .as_deref()
+            .map(str::trim)
+            .filter(|d| !d.is_empty());
         match desc {
             Some(d) => out.push_str(&format!(" - {}", escape_md(d))),
             None => out.push_str(&format!(" ({})", escape_md(&row.doc_type))),

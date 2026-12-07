@@ -56,7 +56,10 @@ fn open_log_file(path: &Path) -> Option<std::fs::File> {
     if let Some(parent) = path.parent()
         && let Err(err) = std::fs::create_dir_all(parent)
     {
-        eprintln!("warning: cannot create log directory {}: {err}", parent.display());
+        eprintln!(
+            "warning: cannot create log directory {}: {err}",
+            parent.display()
+        );
         return None;
     }
     match OpenOptions::new().create(true).append(true).open(path) {
