@@ -1021,3 +1021,11 @@ fn search_rejects_invalid_filter_expression() {
     assert!(!out.status.success());
     assert!(stderr_text(&out).contains("invalid filter expression"));
 }
+
+#[test]
+fn search_accepts_leading_hyphen_text() {
+    let ws = indexed_minimal_workspace();
+
+    let out = run_kbmeta(ws.path(), &["search", "-wip,git", "--json"]);
+    assert!(out.status.success(), "search failed: {}", stderr_text(&out));
+}

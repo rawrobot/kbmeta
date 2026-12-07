@@ -88,8 +88,13 @@ pub enum Command {
 
     /// Broad relevance search over indexed metadata, optionally constrained by filters.
     Search {
-        /// Search text; terms are matched across title, description, tags, topics,
-        /// technologies and languages.
+        /// Search text, matched across title, description, tags, topics,
+        /// technologies and languages. Comma-separated terms: bare terms
+        /// (any may match), "+term" (required), "-term" (excluded), e.g.
+        /// "+git,-wip,ssh". A text starting with "-" is accepted; "--" ends
+        /// options in general. The --tag/--topic/--tech/--lang filters do not
+        /// use search aliases; they keep exact `query` filter semantics.
+        #[arg(allow_hyphen_values = true)]
         text: String,
         /// Restrict to documents of this type (exact match).
         #[arg(short = 't', long)]
