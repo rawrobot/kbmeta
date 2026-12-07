@@ -60,6 +60,27 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
           language_id INTEGER NOT NULL,
           PRIMARY KEY (document_id, language_id)
         );
+
+        CREATE TABLE IF NOT EXISTS concepts (
+          id INTEGER PRIMARY KEY,
+          namespace TEXT NOT NULL CHECK(namespace IN ('tag', 'topic', 'technology', 'language')),
+          canonical_name TEXT NOT NULL,
+          UNIQUE(namespace, canonical_name)
+        );
+
+        CREATE TABLE IF NOT EXISTS concept_values (
+          namespace TEXT NOT NULL CHECK(namespace IN ('tag', 'topic', 'technology', 'language')),
+          value TEXT NOT NULL COLLATE BINARY,
+          concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+          PRIMARY KEY(namespace, value)
+        );
+
+        CREATE TABLE IF NOT EXISTS concept_aliases (
+          namespace TEXT NOT NULL CHECK(namespace IN ('tag', 'topic', 'technology', 'language')),
+          alias TEXT NOT NULL COLLATE BINARY,
+          concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
+          PRIMARY KEY(namespace, alias)
+        );
         ",
     )
     .with_context(|| "failed to initialize SQLite schema")?;

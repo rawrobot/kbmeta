@@ -22,6 +22,21 @@ fn init_creates_kb_state_files() {
 }
 
 #[test]
+fn vocabulary_exports_all_namespaces_including_empty_ones() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    let init_out = run_kbmeta(ws.path(), &["init"]);
+    assert!(init_out.status.success(), "init failed: {}", stderr_text(&init_out));
+
+    let out = run_kbmeta(ws.path(), &["vocabulary", "--format", "json"]);
+    assert!(out.status.success(), "vocabulary failed: {}", stderr_text(&out));
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    assert_eq!(json["tags"], serde_json::json!([]));
+    assert_eq!(json["topics"], serde_json::json!([]));
+    assert_eq!(json["technologies"], serde_json::json!([]));
+    assert_eq!(json["languages"], serde_json::json!([]));
+}
+
+#[test]
 fn index_and_scan_report_expected_counts() {
     let ws = fixture_to_tempdir("kb_minimal");
 

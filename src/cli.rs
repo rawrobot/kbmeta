@@ -123,6 +123,16 @@ pub enum Command {
         json: bool,
     },
 
+    /// Export distinct indexed metadata values as JSON.
+    Vocabulary {
+        /// Output format.
+        #[arg(long, value_enum, default_value_t = VocabularyFormatArg::Json)]
+        format: VocabularyFormatArg,
+        /// Manage approved canonical groups.
+        #[command(subcommand)]
+        groups: Option<VocabularyGroupsCommand>,
+    },
+
     /// One-shot pipeline: clean -> context -> suggest -> kb-ready output.
     Cook {
         /// Input markdown file.
@@ -149,7 +159,19 @@ pub enum Command {
         #[arg(long)]
         backup: bool,
     },
+}
 
+#[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
+pub enum VocabularyFormatArg {
+    Json,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum VocabularyGroupsCommand {
+    /// Export approved groups from SQLite as JSON.
+    Export,
+    /// Validate and import approved groups from a JSON file.
+    Import { input: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]

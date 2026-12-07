@@ -6,8 +6,9 @@ pub(crate) mod prelude;
 mod query;
 mod scan;
 mod search;
+mod vocabulary;
 
-use crate::cli::Command;
+use crate::cli::{Command, VocabularyGroupsCommand};
 use crate::config::Config;
 use anyhow::{Context, Result};
 use prelude::CommandContext;
@@ -88,7 +89,18 @@ pub fn execute(
                 json,
             },
         ),
-        Command::Cook { input, accept, rewrite } => cook::run(&ctx, &input, accept, rewrite),
+        Command::Vocabulary { format: _, groups } => match groups {
+            None => vocabulary::run(root),
+            Some(VocabularyGroupsCommand::Export) => vocabulary::export_groups(root),
+            Some(VocabularyGroupsCommand::Import { input }) => {
+                vocabulary::import_groups(root, &input)
+            }
+        },
+        Command::Cook {
+            input,
+            accept,
+            rewrite,
+        } => cook::run(&ctx, &input, accept, rewrite),
         Command::Clean {
             input,
             output,
