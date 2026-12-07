@@ -178,7 +178,7 @@
 
 use crate::query::filters::{DOCUMENT_ALIAS, MetadataFilters};
 use crate::query::signed_filter::SignedFilterParser;
-use crate::vocabulary_groups::Namespace;
+use crate::vocabulary_groups::{Namespace, term_key};
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value as SqlValue;
@@ -441,6 +441,15 @@ fn parse_text(text: &str) -> Result<ParsedText> {
             .filter(|p| !p.words.is_empty())
             .collect(),
     };
+    for req in &result.required {
+        let key = term_key(&req.text);
+        if result.excluded.iter().any(|ex| term_key(&ex.text) == key) {
+            bail!(
+                "invalid search text: conflicting filter for '{}': cannot be both required and excluded",
+                req.text
+            );
+        }
+    }
     if result.required.is_empty() && result.bare.is_empty() && !result.excluded.is_empty() {
         bail!("search needs at least one positive term");
     }
@@ -1116,6 +1125,13 @@ mod tests {
     fn conflicting_signs_error() {
         let conn = db();
         assert!(search(&conn, "+git,-git", &SearchFilters::default(), 10).is_err());
+    }
+
+    #[test]
+    fn conflicting_signs_case_insensitive() {
+        let conn = db();
+        let err = search(&conn, "+Git,-git", &SearchFilters::default(), 10).unwrap_err();
+        assert!(err.to_string().contains("conflicting filter"), "{err}");
     }
 
     #[test]
