@@ -94,6 +94,7 @@ pub enum Command {
         /// "+git,-wip,ssh". A text starting with "-" is accepted; "--" ends
         /// options in general. The --tag/--topic/--tech/--lang filters do not
         /// use search aliases; they keep exact `query` filter semantics.
+        /// Approved aliases (see `vocabulary import`) widen text matching.
         #[arg(allow_hyphen_values = true)]
         text: String,
         /// Restrict to documents of this type (exact match).
@@ -128,7 +129,7 @@ pub enum Command {
         json: bool,
     },
 
-    /// Export distinct indexed metadata values as JSON.
+    /// Export indexed metadata values as JSON; dump, diff and import search alias groups.
     Vocabulary {
         /// Output format.
         #[arg(long, value_enum, default_value_t = VocabularyFormatArg::Json)]
@@ -179,7 +180,10 @@ pub enum VocabularyCommand {
         output: Option<PathBuf>,
     },
     /// Show differences between a YAML file and the stored groups.
-    Diff { input: PathBuf },
+    Diff {
+        /// YAML group file to compare against the stored groups.
+        input: PathBuf,
+    },
     /// Validate and import alias groups from a YAML file.
     ///
     /// Import replaces ALL stored groups with the file's content; run `dump`
@@ -189,7 +193,10 @@ pub enum VocabularyCommand {
     /// git in the knowledge-base repository. When editing by hand, quote
     /// numeric-looking terms (e.g. "1.10"), otherwise YAML reads them as
     /// numbers.
-    Import { input: PathBuf },
+    Import {
+        /// YAML group file to import.
+        input: PathBuf,
+    },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum, PartialEq, Eq)]
