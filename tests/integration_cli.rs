@@ -1029,3 +1029,66 @@ fn search_accepts_leading_hyphen_text() {
     let out = run_kbmeta(ws.path(), &["search", "-wip,git", "--json"]);
     assert!(out.status.success(), "search failed: {}", stderr_text(&out));
 }
+
+#[test]
+fn vocabulary_import_dry_run_changes_nothing() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    init_and_index(ws.path());
+    let file = ws.path().join("proposed.yaml");
+    std::fs::write(
+        &file,
+        "version: 1\ntechnologies:\n  groups:\n    Git:\n      aliases:\n        - git scm\n",
+    )
+    .unwrap();
+    let out = run_kbmeta(
+        ws.path(),
+        &["--dry-run", "vocabulary", "import", file.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    let text = stdout_text(&out);
+    assert!(text.contains("+ technologies: Git"), "{text}");
+    assert!(text.contains("dry-run: nothing written"), "{text}");
+    assert!(!ws.path().join(".kb/vocab/search-aliases.yaml").exists());
+    let dump = stdout_text(&run_kbmeta(ws.path(), &["vocabulary", "dump"]));
+    assert!(!dump.contains("git scm"), "{dump}");
+}
+
+#[test]
+fn vocabulary_dump_dry_run_writes_no_file() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    init_and_index(ws.path());
+    let file = ws.path().join("out.yaml");
+    let out = run_kbmeta(
+        ws.path(),
+        &[
+            "--dry-run",
+            "vocabulary",
+            "dump",
+            "--output",
+            file.to_str().unwrap(),
+        ],
+    );
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    assert!(stdout_text(&out).contains("dry-run: would write"));
+    assert!(!file.exists());
+}
+
+#[test]
+fn vocabulary_import_snapshot_failure_warns_on_stderr() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    init_and_index(ws.path());
+    std::fs::write(ws.path().join(".kb/vocab"), "not a dir").ok();
+    let file = ws.path().join("proposed.yaml");
+    std::fs::write(
+        &file,
+        "version: 1\ntechnologies:\n  groups:\n    Git:\n      aliases:\n        - git scm\n",
+    )
+    .unwrap();
+    let out = run_kbmeta(ws.path(), &["vocabulary", "import", file.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", stderr_text(&out));
+    let err = stderr_text(&out);
+    assert!(
+        err.contains("warning: groups imported but snapshot failed"),
+        "{err}"
+    );
+}

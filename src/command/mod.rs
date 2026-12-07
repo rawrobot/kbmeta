@@ -91,9 +91,13 @@ pub fn execute(
         ),
         Command::Vocabulary { format: _, command } => match command {
             None => vocabulary::run(root),
-            Some(VocabularyCommand::Dump { output }) => vocabulary::dump(root, output.as_deref()),
+            Some(VocabularyCommand::Dump { output }) => {
+                vocabulary::dump(root, output.as_deref(), ctx.dry_run())
+            }
             Some(VocabularyCommand::Diff { input }) => vocabulary::diff_file(root, &input),
-            Some(VocabularyCommand::Import { input }) => vocabulary::import(root, &input),
+            Some(VocabularyCommand::Import { input }) => {
+                vocabulary::import(root, &input, ctx.dry_run())
+            }
         },
         Command::Cook {
             input,
