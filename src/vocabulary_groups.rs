@@ -2,7 +2,9 @@
 //!
 //! Pure module (no I/O, no database). See the vocabulary search aliases design,
 //! section 6, for the format and validation rules.
-#![allow(dead_code)] // consumed by later tasks
+
+// parse/validation (and ValidationError) are consumed only by Tasks 4/5 (diff, import).
+#![allow(dead_code)]
 
 use okf::yaml::{Mapping, Value};
 use std::collections::HashMap;

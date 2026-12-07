@@ -128,9 +128,8 @@ pub enum Command {
         /// Output format.
         #[arg(long, value_enum, default_value_t = VocabularyFormatArg::Json)]
         format: VocabularyFormatArg,
-        /// Manage approved canonical groups.
         #[command(subcommand)]
-        groups: Option<VocabularyGroupsCommand>,
+        command: Option<VocabularyCommand>,
     },
 
     /// One-shot pipeline: clean -> context -> suggest -> kb-ready output.
@@ -167,10 +166,16 @@ pub enum VocabularyFormatArg {
 }
 
 #[derive(Debug, Subcommand)]
-pub enum VocabularyGroupsCommand {
-    /// Export approved groups from SQLite as JSON.
-    Export,
-    /// Validate and import approved groups from a JSON file.
+pub enum VocabularyCommand {
+    /// Write alias groups plus uncovered indexed values as YAML.
+    Dump {
+        /// Output file (default: stdout).
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+    /// Show differences between a YAML file and the stored groups.
+    Diff { input: PathBuf },
+    /// Validate and import alias groups from a YAML file.
     Import { input: PathBuf },
 }
 

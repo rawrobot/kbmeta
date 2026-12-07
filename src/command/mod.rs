@@ -8,7 +8,7 @@ mod scan;
 mod search;
 mod vocabulary;
 
-use crate::cli::{Command, VocabularyGroupsCommand};
+use crate::cli::{Command, VocabularyCommand};
 use crate::config::Config;
 use anyhow::{Context, Result};
 use prelude::CommandContext;
@@ -89,12 +89,11 @@ pub fn execute(
                 json,
             },
         ),
-        Command::Vocabulary { format: _, groups } => match groups {
+        Command::Vocabulary { format: _, command } => match command {
             None => vocabulary::run(root),
-            Some(VocabularyGroupsCommand::Export) => vocabulary::export_groups(root),
-            Some(VocabularyGroupsCommand::Import { input }) => {
-                vocabulary::import_groups(root, &input)
-            }
+            Some(VocabularyCommand::Dump { output }) => vocabulary::dump(root, output.as_deref()),
+            Some(VocabularyCommand::Diff { .. }) => anyhow::bail!("not implemented yet"),
+            Some(VocabularyCommand::Import { .. }) => anyhow::bail!("not implemented yet"),
         },
         Command::Cook {
             input,

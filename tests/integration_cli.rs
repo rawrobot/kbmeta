@@ -45,6 +45,32 @@ fn vocabulary_exports_all_namespaces_including_empty_ones() {
 }
 
 #[test]
+fn vocabulary_dump_writes_yaml() {
+    let ws = fixture_to_tempdir("kb_minimal");
+    for args in [&["init"][..], &["index"][..]] {
+        let out = run_kbmeta(ws.path(), args);
+        assert!(
+            out.status.success(),
+            "{args:?} failed: {}",
+            stderr_text(&out)
+        );
+    }
+    let file = ws.path().join("x.yaml");
+    let out = run_kbmeta(
+        ws.path(),
+        &["vocabulary", "dump", "--output", file.to_str().unwrap()],
+    );
+    assert!(out.status.success(), "dump failed: {}", stderr_text(&out));
+    let written = std::fs::read_to_string(&file).unwrap();
+    assert!(written.contains("version: 1"), "{written}");
+    assert!(written.contains("no_aliases:"), "{written}");
+
+    let out = run_kbmeta(ws.path(), &["vocabulary", "dump"]);
+    assert!(out.status.success());
+    assert_eq!(stdout_text(&out), written);
+}
+
+#[test]
 fn index_and_scan_report_expected_counts() {
     let ws = fixture_to_tempdir("kb_minimal");
 
