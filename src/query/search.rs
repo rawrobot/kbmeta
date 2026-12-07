@@ -38,7 +38,9 @@
 //! |             | bare phrase matches through any of its words (OR)           |
 //!
 //! So `+a,c` = a AND c, `+a,c,d` = a AND (c OR d). A word "matches" when it
-//! scores > 0 in any field with any factor (exact, prefix or substring). Text
+//! scores > 0 in any field with any factor (exact, alias, prefix or
+//! substring); a phrase with a whole-phrase alias hit (see "Aliases") also
+//! matches when one of its expansions matches. Text
 //! without commas or leading signs is one bare phrase, which reproduces the
 //! plain OR search exactly. Required and bare words score; excluded words
 //! never do. Errors: only `-` phrases left, a `+`/`-` phrase made only of stop
@@ -51,20 +53,24 @@
 //! text ──► parse_text ──► phrases (+, -, bare) ──► distinct words of all
 //!                               │                  phrases = SQL terms
 //!                               ▼
-//!           one SQL query: every searchable value containing any term
-//!           (instr(kb_lower(value), term) > 0), restricted to documents
-//!           passing the filters
+//!           alias groups (if any): lookup keys per phrase and word ──►
+//!           expansion keys, each bound to one field (namespace)
 //!                               │
 //!                               ▼
-//!           per row: classify match (exact word / word prefix / substring)
-//!           keep best factor per (term, field) for each document
+//!           one SQL query: every searchable value containing any term
+//!           (instr(kb_lower(value), term) > 0) or equal to an expansion key
+//!           in its field, restricted to documents passing the filters
+//!                               │
+//!                               ▼
+//!           per row: classify match (exact word / alias / word prefix /
+//!           substring); keep best factor per (slot, field) for each document
 //!                               │
 //!                               ▼
 //!           keep documents where all + phrases match, no - phrase
 //!           matches, and (no bare phrase or one bare phrase matches)
 //!                               │
 //!                               ▼
-//!           score = Σ field weight × best factor over + and bare words
+//!           score = Σ field weight × best factor over + and bare slots
 //!           (rounded to 0.1)
 //!                               │
 //!                               ▼
@@ -97,15 +103,40 @@
 //! | Match                                      | Factor | `git` against      |
 //! |--------------------------------------------|-------:|--------------------|
 //! | exact: whole value or one of its words     |    1.0 | `Git Branching`    |
+//! | alias: whole value is an expansion key     |    0.9 | `git scm` (tech)   |
 //! | prefix: a word of the value starts with it |    0.7 | `GitHub Actions`   |
 //! | substring: anywhere else in the value      |    0.4 | `Legit`            |
 //!
 //! "Words" of a value are produced by the same splitting as the query text, so
-//! `version-control` has the words `version` and `control`.
+//! `version-control` has the words `version` and `control`. The alias row
+//! assumes a technology group `git: [git scm]` (see "Aliases").
+//!
+//! # Aliases
+//!
+//! Approved alias groups (`concepts`, `concept_aliases`, imported with
+//! `kbmeta vocabulary import`) widen text matching. They are loaded once per
+//! search with one statement ([`load_alias_map`]); with no stored group this
+//! step is skipped and search behaves exactly as without aliases.
+//!
+//! - Lookup keys of a phrase ([`lookup_keys`]): the whole phrase lowercased
+//!   with whitespace collapsed, its words joined by `' '` and by `'-'`, and
+//!   each word. `source control`, `Source-Control` and `SOURCE CONTROL` all
+//!   reach the key `source control`.
+//! - A key naming a concept in namespace N expands to that concept's other
+//!   keys (canonical and aliases). Direct mapping only: `git` never reaches
+//!   `github` unless both are in one group.
+//! - An expansion key matches only values of N's field (tag, topic,
+//!   technology, language; never title or description), and only when the
+//!   whole lowercased value equals it: alias `scm` does not match `scmd`.
+//! - Scoring slots: a word's expansions share the word's `(word, field)` slot;
+//!   a whole-phrase hit gets its own `(phrase, field)` slot. Best factor per
+//!   slot wins, so a direct exact match outranks an alias match.
+//! - The `--tag`/`--topic`/`--tech`/`--lang` filters never use aliases.
 //!
 //! # Scoring
 //!
-//! For each document, the best factor is kept per `(term, field)` pair; the
+//! For each document, the best factor is kept per `(slot, field)` pair (a slot
+//! is a term, or a phrase with a whole-phrase alias hit); the
 //! score is the sum of `weight × factor` over those pairs. Consequences:
 //!
 //! - A term counts once per field kind, so a document with ten tags containing
@@ -128,7 +159,8 @@
 //! # Performance
 //!
 //! A single prepared statement fetches all candidate rows, so there are no
-//! per-document queries (no N+1). The SQL `kb_lower` pre-filter removes values that
+//! per-document queries (no N+1); alias groups add at most one more statement
+//! per search. The SQL `kb_lower` pre-filter removes values that
 //! cannot match; precise classification and scoring happen in Rust. The command
 //! never reads Markdown files, scans the filesystem, or calls an LLM.
 //!
@@ -138,18 +170,21 @@
 //!   `kb_lower` SQL function registered by [`search`]), so `über` finds `Über`.
 //!   Diacritics are not folded: `uber` does not find `über`.
 //! - Substring matching is literal: no stemming (`key` ≠ `keys` except by
-//!   prefix), no synonyms, no typo tolerance.
+//!   prefix), no typo tolerance. Synonyms come only from approved alias
+//!   groups, by whole-value equality.
 //! - Weights, factors and stop words are compile-time constants by design.
 //! - A phrase is a set of words, not a sequence: `+ssh keys` needs both words
 //!   somewhere in the document, not adjacent or in the same field.
 
 use crate::query::filters::{DOCUMENT_ALIAS, MetadataFilters};
 use crate::query::signed_filter::SignedFilterParser;
+use crate::vocabulary_groups::Namespace;
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::functions::FunctionFlags;
-use rusqlite::{Connection, ToSql, params_from_iter};
+use rusqlite::types::Value as SqlValue;
+use rusqlite::{Connection, params_from_iter};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Explicit metadata constraints for `search`.
 ///
@@ -171,6 +206,9 @@ const STOP_WORDS: &[&str] = &[
 
 /// Factor applied to a field weight when a term equals the value or one of its words.
 const EXACT_FACTOR: f64 = 1.0;
+/// Factor applied when a whole field value equals an approved alias (or the
+/// canonical name) of a looked-up term, in the alias's own namespace.
+const ALIAS_FACTOR: f64 = 0.9;
 /// Factor applied when a word of the value starts with the term (`git` in `github`).
 const PREFIX_FACTOR: f64 = 0.7;
 /// Factor applied when the term occurs only inside a word (`git` in `legit`).
@@ -227,6 +265,30 @@ impl Field {
             5 => Self::Language,
             _ => return None,
         })
+    }
+
+    /// Numeric `kind` code of this field in [`FIELD_VALUES_SQL`].
+    fn kind(self) -> i64 {
+        match self {
+            Self::Title => 0,
+            Self::Description => 1,
+            Self::Technology => 2,
+            Self::Topic => 3,
+            Self::Tag => 4,
+            Self::Language => 5,
+        }
+    }
+}
+
+impl From<Namespace> for Field {
+    /// The field holding the indexed values of an alias namespace.
+    fn from(ns: Namespace) -> Self {
+        match ns {
+            Namespace::Tag => Self::Tag,
+            Namespace::Topic => Self::Topic,
+            Namespace::Technology => Self::Technology,
+            Namespace::Language => Self::Language,
+        }
     }
 }
 
@@ -416,22 +478,41 @@ pub fn search(
 
     register_kb_lower(conn)?;
 
+    let mut slots = Slots {
+        names: terms.clone(),
+        words: terms.len(),
+    };
+    let expansions = match load_alias_map(conn)? {
+        Some(aliases) => resolve_aliases(&aliases, &parsed, &mut slots),
+        None => Expansions::new(),
+    };
+
     // Candidate query: one substring test per term, OR-ed, so any value
-    // containing any term is returned. `kb_lower` folds case with the same
-    // Unicode rules as `tokenize`, so the SQL pre-filter and the Rust
-    // classification agree. Bind order must follow placeholder order in the
-    // SQL: terms first, then filter binds appended below.
-    let (where_parts, mut binds) = filters.where_clauses();
+    // containing any term is returned, plus one whole-value test per alias
+    // expansion, restricted to its namespace's field. `kb_lower` folds case
+    // with the same Unicode rules as `tokenize`, so the SQL pre-filter and the
+    // Rust classification agree. Bind order must follow placeholder order in
+    // the SQL: terms, expansions, then filter binds.
+    let (where_parts, filter_binds) = filters.where_clauses();
+    let predicates: Vec<&str> = std::iter::repeat_n("instr(kb_lower(f.value), ?) > 0", terms.len())
+        .chain(std::iter::repeat_n(
+            "(f.kind = ? AND kb_lower(f.value) = ?)",
+            expansions.len(),
+        ))
+        .collect();
     let mut sql = format!(
         "SELECT d.id, d.path, d.title, f.kind, f.value
          FROM ({FIELD_VALUES_SQL}) f
          JOIN documents d ON d.id = f.doc_id
          WHERE ({})",
-        vec!["instr(kb_lower(f.value), ?) > 0"; terms.len()].join(" OR ")
+        predicates.join(" OR ")
     );
-    let mut term_binds: Vec<String> = terms.clone();
-    term_binds.append(&mut binds);
-    let binds = term_binds;
+    let mut binds: Vec<SqlValue> = terms.iter().cloned().map(SqlValue::Text).collect();
+    for (kind, key) in expansions.keys() {
+        binds.push(SqlValue::Integer(*kind));
+        binds.push(SqlValue::Text(key.clone()));
+    }
+    binds.extend(filter_binds.into_iter().map(SqlValue::Text));
 
     // Filters are applied as a subquery over `documents` aliased as
     // `DOCUMENT_ALIAS`, because the shared filter SQL references that alias.
@@ -442,12 +523,11 @@ pub fn search(
         ));
     }
 
-    let bind_refs: Vec<&dyn ToSql> = binds.iter().map(|v| v as &dyn ToSql).collect();
     let mut stmt = conn
         .prepare(&sql)
         .with_context(|| "failed to prepare search query")?;
     let rows = stmt
-        .query_map(params_from_iter(bind_refs), |row| {
+        .query_map(params_from_iter(binds), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,
@@ -460,6 +540,7 @@ pub fn search(
 
     // Classify every candidate row. The SQL test only guarantees a raw
     // substring match; `match_factor` decides exact / prefix / substring precisely.
+    // Alias expansions need whole-value equality in their own field.
     let mut docs: HashMap<i64, Candidate> = HashMap::new();
     for row in rows {
         let (id, path, title, kind, value) = row?;
@@ -476,31 +557,39 @@ pub fn search(
         for (term_idx, term) in terms.iter().enumerate() {
             let factor = match_factor(term, &value_lower, &value_words);
             if factor > 0.0 {
-                let best = doc.best.entry((term_idx, field)).or_insert(0.0);
-                *best = best.max(factor);
+                doc.record(term_idx, field, factor);
+            }
+        }
+        if let Some(hit) = expansions.get(&(kind, value_lower)) {
+            for &slot in hit {
+                doc.record(slot, field, ALIAS_FACTOR);
             }
         }
     }
 
-    // Only words of positive phrases score; excluded-only words never do.
+    // Only slots of positive phrases score; excluded-only slots never do.
     let scoring: BTreeSet<usize> = parsed
         .required
         .iter()
         .chain(&parsed.bare)
-        .flat_map(|p| p.words.iter())
-        .filter_map(|w| terms.iter().position(|t| t == w))
+        .flat_map(|p| {
+            p.words
+                .iter()
+                .filter_map(|w| slots.word(w))
+                .chain(slots.phrase(p))
+        })
         .collect();
 
     let mut results: Vec<SearchResult> = docs
         .into_iter()
-        .filter(|(_, doc)| doc.passes(&parsed, &terms))
+        .filter(|(_, doc)| doc.passes(&parsed, &slots))
         .filter_map(|(id, doc)| {
-            // Per term, each field counts once (its best value), so many matching
+            // Per slot, each field counts once (its best value), so many matching
             // tags cannot outweigh a title match.
             let score: f64 = doc
                 .best
                 .iter()
-                .filter(|((term_idx, _), _)| scoring.contains(term_idx))
+                .filter(|((slot, _), _)| scoring.contains(slot))
                 .map(|((_, field), factor)| field.weight() * factor)
                 .sum();
             (score > 0.0).then(|| SearchResult {
@@ -528,55 +617,63 @@ struct Candidate {
     path: String,
     /// `documents.title`, carried through to [`SearchResult::title`].
     title: Option<String>,
-    /// Best match factor per (term index, field).
+    /// Best match factor per (slot index, field); see [`Slots`].
     ///
     /// Keeping only the maximum per pair is what makes a term count once per
-    /// field kind, regardless of how many values of that kind match.
+    /// field kind, regardless of how many values of that kind match, and what
+    /// lets a direct exact match beat an alias match of the same slot.
     best: HashMap<(usize, Field), f64>,
 }
 
 impl Candidate {
-    /// Whether `word` (an entry of the scoring word list `terms`) matched any
-    /// field of this document with a positive factor.
-    fn word_matches(&self, terms: &[String], word: &str) -> bool {
-        terms
-            .iter()
-            .position(|t| t == word)
-            .is_some_and(|idx| self.best.keys().any(|(i, _)| *i == idx))
+    /// Keeps the best factor seen for `(slot, field)`.
+    fn record(&mut self, slot: usize, field: Field, factor: f64) {
+        let best = self.best.entry((slot, field)).or_insert(0.0);
+        *best = best.max(factor);
+    }
+
+    /// Whether `slot` matched any field of this document with a positive factor.
+    fn slot_matches(&self, slot: Option<usize>) -> bool {
+        slot.is_some_and(|slot| self.best.keys().any(|(s, _)| *s == slot))
     }
 
     /// Whether `phrase` matches this document (spec 9.3).
     ///
-    /// `all_words` selects the rule: `+`/`-` phrases need every word to match;
-    /// bare phrases match through any word (OR, as unsigned search always did).
-    /// Single-word phrases behave the same either way. This is the one place
-    /// that decides "matches", so alias expansion extends it here.
-    fn phrase_matches(&self, terms: &[String], phrase: &Phrase, all_words: bool) -> bool {
-        let mut hits = phrase.words.iter().map(|w| self.word_matches(terms, w));
-        if all_words {
+    /// `all_words` selects the word rule: `+`/`-` phrases need every word to
+    /// match; bare phrases match through any word (OR, as unsigned search
+    /// always did). A word matches directly or through its alias expansions
+    /// (same slot). Independently, a whole-phrase alias hit matches the phrase.
+    /// This is the one place that decides "matches".
+    fn phrase_matches(&self, slots: &Slots, phrase: &Phrase, all_words: bool) -> bool {
+        let mut hits = phrase
+            .words
+            .iter()
+            .map(|w| self.slot_matches(slots.word(w)));
+        let words = if all_words {
             hits.all(|hit| hit)
         } else {
             hits.any(|hit| hit)
-        }
+        };
+        words || self.slot_matches(slots.phrase(phrase))
     }
 
     /// Eligibility from the search text: every required phrase matches, no
     /// excluded phrase matches, and at least one bare phrase matches when any
     /// are present.
-    fn passes(&self, parsed: &ParsedText, terms: &[String]) -> bool {
+    fn passes(&self, parsed: &ParsedText, slots: &Slots) -> bool {
         parsed
             .required
             .iter()
-            .all(|p| self.phrase_matches(terms, p, true))
+            .all(|p| self.phrase_matches(slots, p, true))
             && !parsed
                 .excluded
                 .iter()
-                .any(|p| self.phrase_matches(terms, p, true))
+                .any(|p| self.phrase_matches(slots, p, true))
             && (parsed.bare.is_empty()
                 || parsed
                     .bare
                     .iter()
-                    .any(|p| self.phrase_matches(terms, p, false)))
+                    .any(|p| self.phrase_matches(slots, p, false)))
     }
 }
 
@@ -602,6 +699,181 @@ fn match_factor(term: &str, value_lower: &str, value_words: &[String]) -> f64 {
     }
 }
 
+/// Approved alias groups, loaded once per search (spec 9.2).
+///
+/// Keys are already case-folded in SQLite ([`crate::vocabulary_groups::term_key`]).
+struct AliasMap {
+    /// Canonical or alias key -> the concepts it names, with their namespace.
+    by_key: HashMap<String, Vec<(Namespace, i64)>>,
+    /// Concept id -> all its keys (canonical key and alias keys).
+    keys_by_concept: HashMap<i64, Vec<String>>,
+}
+
+impl AliasMap {
+    /// Expansion keys of `key`: every other key of each concept `key` names,
+    /// paired with that concept's namespace. Keys in `skip` (the looked-up
+    /// spellings themselves) are left out. Direct mapping only: no recursion,
+    /// no related concepts.
+    fn expand<'a>(&'a self, key: &str, skip: &[String]) -> Vec<(Namespace, &'a str)> {
+        let Some(concepts) = self.by_key.get(key) else {
+            return Vec::new();
+        };
+        concepts
+            .iter()
+            .flat_map(|(ns, id)| {
+                self.keys_by_concept
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|k| !skip.contains(k))
+                    .map(move |k| (*ns, k.as_str()))
+            })
+            .collect()
+    }
+}
+
+/// Reads all concept and alias keys with one statement.
+///
+/// Returns `None` when no group is stored, so search does no extra work and
+/// behaves exactly as without aliases.
+fn load_alias_map(conn: &Connection) -> Result<Option<AliasMap>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, namespace, canonical_key FROM concepts
+             UNION ALL
+             SELECT concept_id, namespace, alias_key FROM concept_aliases",
+        )
+        .with_context(|| "failed to prepare alias query")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })
+        .with_context(|| "failed to read alias groups")?;
+    let mut map = AliasMap {
+        by_key: HashMap::new(),
+        keys_by_concept: HashMap::new(),
+    };
+    for row in rows {
+        let (id, namespace, key) = row?;
+        let Some(ns) = Namespace::ALL.into_iter().find(|n| n.sql() == namespace) else {
+            continue;
+        };
+        map.by_key.entry(key.clone()).or_default().push((ns, id));
+        map.keys_by_concept.entry(id).or_default().push(key);
+    }
+    Ok((!map.by_key.is_empty()).then_some(map))
+}
+
+/// Alias lookup keys of a phrase, distinct, in this order: the whole phrase
+/// lowercased with inner whitespace collapsed, its words joined by `' '` and
+/// by `'-'`, then each word. So `source control`, `Source-Control` and
+/// `SOURCE  CONTROL` all reach the key `source control`.
+fn lookup_keys(phrase: &Phrase) -> Vec<String> {
+    let whole = phrase
+        .text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let mut keys = vec![whole, phrase.words.join(" "), phrase.words.join("-")];
+    keys.extend(phrase.words.iter().cloned());
+    let mut seen = BTreeSet::new();
+    keys.retain(|k| !k.is_empty() && seen.insert(k.clone()));
+    keys
+}
+
+/// Name of the scoring slot of a whole-phrase alias hit.
+///
+/// Multiword phrases use their words joined by a space, so every spelling of
+/// one phrase shares one slot; a space never occurs in a word slot name.
+fn phrase_slot_name(phrase: &Phrase) -> String {
+    if phrase.words.len() > 1 {
+        phrase.words.join(" ")
+    } else {
+        phrase
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+    }
+}
+
+/// Scoring slots (spec 14): the distinct words of all phrases, followed by
+/// one slot per phrase with a whole-phrase alias hit. A slot index is the
+/// first half of a [`Candidate::best`] key.
+struct Slots {
+    /// Slot names: words first, then phrase slot names.
+    names: Vec<String>,
+    /// Number of word slots (`names[..words]`).
+    words: usize,
+}
+
+impl Slots {
+    fn word(&self, word: &str) -> Option<usize> {
+        self.names[..self.words].iter().position(|n| n == word)
+    }
+
+    fn phrase(&self, phrase: &Phrase) -> Option<usize> {
+        let name = phrase_slot_name(phrase);
+        self.names[self.words..]
+            .iter()
+            .position(|n| *n == name)
+            .map(|i| i + self.words)
+    }
+
+    fn phrase_or_insert(&mut self, phrase: &Phrase) -> usize {
+        self.phrase(phrase).unwrap_or_else(|| {
+            self.names.push(phrase_slot_name(phrase));
+            self.names.len() - 1
+        })
+    }
+}
+
+/// Alias expansions of the parsed text: `(field kind, key) -> slots` it
+/// scores into. A `BTreeMap` keeps the SQL bind order deterministic.
+type Expansions = BTreeMap<(i64, String), BTreeSet<usize>>;
+
+/// Resolves every phrase and word against the alias map (spec 9.2).
+///
+/// A word's expansions score into the word's slot; a whole-phrase hit (a
+/// lookup key that is not one of the phrase's words) gets the phrase slot.
+fn resolve_aliases(aliases: &AliasMap, parsed: &ParsedText, slots: &mut Slots) -> Expansions {
+    let mut out = Expansions::new();
+    let mut add = |ns: Namespace, key: &str, slot: usize| {
+        out.entry((Field::from(ns).kind(), key.to_string()))
+            .or_default()
+            .insert(slot);
+    };
+    for (slot, word) in slots.names[..slots.words].iter().enumerate() {
+        for (ns, key) in aliases.expand(word, std::slice::from_ref(word)) {
+            add(ns, key, slot);
+        }
+    }
+    for phrase in parsed
+        .required
+        .iter()
+        .chain(&parsed.bare)
+        .chain(&parsed.excluded)
+    {
+        let whole: Vec<String> = lookup_keys(phrase)
+            .into_iter()
+            .filter(|k| !phrase.words.contains(k))
+            .collect();
+        for key in &whole {
+            for (ns, expansion) in aliases.expand(key, &whole) {
+                let slot = slots.phrase_or_insert(phrase);
+                add(ns, expansion, slot);
+            }
+        }
+    }
+    out
+}
+
 /// Registers `kb_lower(text)`: Unicode-aware lowercase via [`str::to_lowercase`].
 ///
 /// SQLite's built-in `lower()` and `LIKE` fold ASCII only. Registered per call
@@ -619,8 +891,12 @@ fn register_kb_lower(conn: &Connection) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{SearchFilters, match_factor, search, tokenize, words};
+    use super::{
+        Phrase, SearchFilters, load_alias_map, lookup_keys, match_factor, search, tokenize, words,
+    };
+    use crate::database::concepts::replace_groups;
     use crate::database::schema::ensure_schema;
+    use crate::vocabulary_groups::{Group, GroupDocument, Namespace};
     use rusqlite::Connection;
 
     fn factor(term: &str, value: &str) -> f64 {
@@ -905,5 +1181,237 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    fn alias_groups() -> GroupDocument {
+        let mut doc = GroupDocument::default();
+        doc.get_mut(Namespace::Topic).groups.push(Group {
+            canonical: "version-control".into(),
+            aliases: vec!["source control".into(), "scm".into()],
+        });
+        doc.get_mut(Namespace::Technology).groups.push(Group {
+            canonical: "git".into(),
+            aliases: vec!["git scm".into()],
+        });
+        doc.normalize();
+        doc
+    }
+
+    fn import(conn: &mut Connection, doc: &GroupDocument) {
+        let tx = conn.transaction().unwrap();
+        replace_groups(&tx, doc).unwrap();
+        tx.commit().unwrap();
+    }
+
+    /// `db()` plus alias-relevant metadata, kept separate so the baseline
+    /// fixture (and `unsigned_text_scores_unchanged`) is untouched. With
+    /// `groups`, the alias groups of [`alias_groups`] are imported.
+    fn alias_db(groups: bool) -> Connection {
+        let mut conn = db();
+        conn.execute_batch(
+            "
+            INSERT INTO documents(id, path, title, description, doc_type, content_hash, indexed_at_utc)
+              VALUES (5, 'KB/git/internals.md', 'Git Internals', NULL, 'Note', 'h', 't');
+            INSERT INTO topics(id, name) VALUES
+              (1, 'version-control'), (2, 'git'), (3, 'version-control-tools');
+            INSERT INTO document_topics VALUES (2, 1), (5, 2), (4, 3);
+            INSERT INTO tags(id, name) VALUES (5, 'github'), (6, 'scmd');
+            INSERT INTO document_tags VALUES (3, 5), (4, 6);
+            ",
+        )
+        .unwrap();
+        if groups {
+            import(&mut conn, &alias_groups());
+        }
+        conn
+    }
+
+    fn score_of(conn: &Connection, text: &str, path: &str) -> Option<f64> {
+        scored(conn, text)
+            .into_iter()
+            .find(|(p, _)| p == path)
+            .map(|(_, s)| s)
+    }
+
+    #[test]
+    fn lookup_keys_cover_spellings_and_words() {
+        let phrase = |text: &str| Phrase {
+            text: text.into(),
+            words: tokenize(text),
+        };
+        assert_eq!(
+            lookup_keys(&phrase("Source-Control")),
+            vec!["source-control", "source control", "source", "control"]
+        );
+        assert_eq!(
+            lookup_keys(&phrase("  Source   Control ")),
+            vec!["source control", "source-control", "source", "control"]
+        );
+        assert_eq!(lookup_keys(&phrase("scm")), vec!["scm"]);
+    }
+
+    #[test]
+    fn alias_phrase_finds_canonical() {
+        let with = alias_db(true);
+        let results = scored(&with, "source control");
+        // `control` matches the topic word directly (4.0); the whole-phrase
+        // alias adds its own (phrase, topic) slot: 4 × 0.9 = 3.6.
+        assert_eq!(results[0], ("KB/git/branching.md".to_string(), 7.6));
+        let without = alias_db(false);
+        assert_eq!(
+            score_of(&without, "source control", "KB/git/branching.md"),
+            Some(4.0)
+        );
+        // `+source control` needs the alias: `source` is nowhere in doc 2.
+        assert_eq!(
+            paths(&search(&with, "+source control", &SearchFilters::default(), 10).unwrap()),
+            vec!["KB/git/branching.md"]
+        );
+    }
+
+    #[test]
+    fn alias_spelling_variants() {
+        let conn = alias_db(true);
+        let expected = scored(&conn, "source control");
+        assert_eq!(scored(&conn, "Source-Control"), expected);
+        assert_eq!(scored(&conn, "SOURCE CONTROL"), expected);
+    }
+
+    #[test]
+    fn alias_namespace_scoped() {
+        let with = alias_db(true);
+        let without = alias_db(false);
+        // Technology `git` gets the alias slot: title 10 + tech 5 + 5 × 0.9.
+        assert_eq!(score_of(&with, "git scm", "KB/git/ssh.md"), Some(19.5));
+        assert_eq!(score_of(&without, "git scm", "KB/git/ssh.md"), Some(15.0));
+        // Title `Git Internals` and topic `git` are not technology values.
+        assert_eq!(
+            score_of(&with, "git scm", "KB/git/internals.md"),
+            Some(14.0)
+        );
+        assert_eq!(
+            score_of(&with, "git scm", "KB/git/internals.md"),
+            score_of(&without, "git scm", "KB/git/internals.md")
+        );
+    }
+
+    #[test]
+    fn no_related_expansion() {
+        let with = alias_db(true);
+        let without = alias_db(false);
+        // Doc 3 (tag `github`) keeps only its plain prefix hit on `git`.
+        assert_eq!(
+            score_of(&with, "git scm", "KB/rust/memory.md"),
+            score_of(&without, "git scm", "KB/rust/memory.md")
+        );
+        assert!(
+            !paths(&search(&with, "+git scm", &SearchFilters::default(), 10).unwrap())
+                .contains(&"KB/rust/memory.md")
+        );
+    }
+
+    #[test]
+    fn alias_whole_value_only() {
+        let with = alias_db(true);
+        let without = alias_db(false);
+        // Doc 4: tag `scmd`, topic `version-control-tools`: no alias hit.
+        assert_eq!(score_of(&with, "scm", "KB/misc/legit.md"), Some(2.1));
+        assert_eq!(
+            score_of(&with, "scm", "KB/misc/legit.md"),
+            score_of(&without, "scm", "KB/misc/legit.md")
+        );
+        assert_eq!(score_of(&with, "scm", "KB/git/branching.md"), Some(3.6));
+    }
+
+    #[test]
+    fn ranking_exact_over_alias_over_prefix() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+        conn.execute_batch(
+            "
+            INSERT INTO documents(id, path, title, description, doc_type, content_hash, indexed_at_utc) VALUES
+              (1, 'a/exact.md', 'Alpha', NULL, 'Note', 'h', 't'),
+              (2, 'b/alias.md', 'Beta', NULL, 'Note', 'h', 't'),
+              (3, 'c/prefix.md', 'Gamma', NULL, 'Note', 'h', 't'),
+              (4, 'd/exact.md', 'Delta', NULL, 'Note', 'h', 't'),
+              (5, 'e/alias.md', 'Epsilon', NULL, 'Note', 'h', 't'),
+              (6, 'f/prefix.md', 'Zeta', NULL, 'Note', 'h', 't');
+            INSERT INTO technologies(id, name) VALUES (1, 'git scm'), (2, 'git'), (3, 'gitx scmx');
+            INSERT INTO document_technologies VALUES (1, 1), (2, 2), (3, 3);
+            INSERT INTO topics(id, name) VALUES (1, 'scm'), (2, 'source control'), (3, 'scmx');
+            INSERT INTO document_topics VALUES (4, 1), (5, 2), (6, 3);
+            ",
+        )
+        .unwrap();
+        import(&mut conn, &alias_groups());
+        assert_eq!(
+            scored(&conn, "git scm"),
+            owned(&[
+                ("a/exact.md", 10.0),
+                ("b/alias.md", 9.5),
+                ("c/prefix.md", 7.0),
+                ("d/exact.md", 4.0),
+                ("e/alias.md", 3.6),
+                ("f/prefix.md", 2.8),
+            ])
+        );
+        assert_eq!(
+            scored(&conn, "scm"),
+            owned(&[
+                ("a/exact.md", 5.0),
+                ("d/exact.md", 4.0),
+                ("e/alias.md", 3.6),
+                ("c/prefix.md", 3.5),
+                ("f/prefix.md", 2.8),
+            ])
+        );
+    }
+
+    #[test]
+    fn required_alias_phrase() {
+        let conn = alias_db(true);
+        let results = search(
+            &conn,
+            "+source control,branching",
+            &SearchFilters::default(),
+            10,
+        )
+        .unwrap();
+        assert_eq!(paths(&results), vec!["KB/git/branching.md"]);
+    }
+
+    #[test]
+    fn excluded_alias() {
+        let conn = alias_db(true);
+        let got = paths_owned(&conn, "git,-scm");
+        assert!(!got.contains(&"KB/git/branching.md".to_string()));
+        assert!(got.contains(&"KB/git/ssh.md".to_string()));
+        // Without groups, `scm` matches nothing and excludes nothing.
+        let without = alias_db(false);
+        assert!(paths_owned(&without, "git,-scm").contains(&"KB/git/branching.md".to_string()));
+    }
+
+    fn paths_owned(conn: &Connection, text: &str) -> Vec<String> {
+        scored(conn, text).into_iter().map(|(p, _)| p).collect()
+    }
+
+    #[test]
+    fn no_groups_no_change() {
+        let conn = db();
+        assert!(load_alias_map(&conn).unwrap().is_none());
+        assert_eq!(
+            scored(&conn, "git ssh"),
+            owned(&[
+                ("KB/git/ssh.md", 28.0),
+                ("KB/git/branching.md", 15.0),
+                ("KB/misc/legit.md", 4.0),
+            ])
+        );
+        // Imported groups that no lookup key hits change nothing either.
+        let with = alias_db(true);
+        let without = alias_db(false);
+        for text in ["ssh", "memory rust", "+git,branching", "git,-ssh"] {
+            assert_eq!(scored(&with, text), scored(&without, text), "text {text:?}");
+        }
     }
 }
