@@ -3,6 +3,7 @@ use rusqlite::Connection;
 
 /// Ensures the SQLite schema required by Phase 1 exists.
 pub fn ensure_schema(conn: &Connection) -> Result<()> {
+    migrate_phase2_concepts(conn)?;
     conn.execute_batch(
         "
         PRAGMA foreign_keys = ON;
@@ -65,25 +66,41 @@ pub fn ensure_schema(conn: &Connection) -> Result<()> {
           id INTEGER PRIMARY KEY,
           namespace TEXT NOT NULL CHECK(namespace IN ('tag', 'topic', 'technology', 'language')),
           canonical_name TEXT NOT NULL,
-          UNIQUE(namespace, canonical_name)
-        );
-
-        CREATE TABLE IF NOT EXISTS concept_values (
-          namespace TEXT NOT NULL CHECK(namespace IN ('tag', 'topic', 'technology', 'language')),
-          value TEXT NOT NULL COLLATE BINARY,
-          concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
-          PRIMARY KEY(namespace, value)
+          canonical_key TEXT NOT NULL,
+          UNIQUE(namespace, canonical_key)
         );
 
         CREATE TABLE IF NOT EXISTS concept_aliases (
           namespace TEXT NOT NULL CHECK(namespace IN ('tag', 'topic', 'technology', 'language')),
-          alias TEXT NOT NULL COLLATE BINARY,
+          alias TEXT NOT NULL,
+          alias_key TEXT NOT NULL,
           concept_id INTEGER NOT NULL REFERENCES concepts(id) ON DELETE CASCADE,
-          PRIMARY KEY(namespace, alias)
+          PRIMARY KEY(namespace, alias_key)
         );
         ",
     )
     .with_context(|| "failed to initialize SQLite schema")?;
 
+    Ok(())
+}
+
+/// Drops unreleased Phase 2 concept tables so the current DDL can recreate them.
+fn migrate_phase2_concepts(conn: &Connection) -> Result<()> {
+    conn.execute_batch("DROP TABLE IF EXISTS concept_values;")
+        .with_context(|| "failed to drop concept_values")?;
+    let columns: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('concepts')",
+        [],
+        |r| r.get(0),
+    )?;
+    let has_key: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('concepts') WHERE name = 'canonical_key'",
+        [],
+        |r| r.get(0),
+    )?;
+    if columns > 0 && has_key == 0 {
+        conn.execute_batch("DROP TABLE IF EXISTS concept_aliases; DROP TABLE concepts;")
+            .with_context(|| "failed to migrate Phase 2 concept tables")?;
+    }
     Ok(())
 }

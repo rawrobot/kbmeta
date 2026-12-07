@@ -356,7 +356,11 @@ fn normalize_values(values: &[String]) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::normalize_values;
+    use super::{RebuildOptions, normalize_values, rebuild_index};
+    use crate::database::concepts::{read_groups, replace_groups};
+    use crate::database::schema::ensure_schema;
+    use crate::vocabulary_groups::{Group, GroupDocument, Namespace};
+    use rusqlite::Connection;
 
     #[test]
     fn normalizes_tag_values() {
@@ -369,5 +373,25 @@ mod tests {
 
         let got = normalize_values(&input);
         assert_eq!(got, vec!["rust", "embedded-systems", "gpu-accel"]);
+    }
+
+    #[test]
+    fn rebuild_keeps_concept_tables() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        ensure_schema(&conn).unwrap();
+        let mut d = GroupDocument::default();
+        d.get_mut(Namespace::Tag).groups.push(Group {
+            canonical: "Git".into(),
+            aliases: vec!["scm".into()],
+        });
+        let tx = conn.transaction().unwrap();
+        replace_groups(&tx, &d).unwrap();
+        tx.commit().unwrap();
+        let before = read_groups(&conn).unwrap();
+
+        rebuild_index(&mut conn, &[], RebuildOptions::default()).unwrap();
+
+        assert_eq!(read_groups(&conn).unwrap(), before);
+        assert_eq!(before, d);
     }
 }

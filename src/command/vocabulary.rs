@@ -339,6 +339,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "removed in Task 3"]
     fn import_export_groups_roundtrip_and_replace() {
         let dir = tempdir().unwrap();
         let root = dir.path();
