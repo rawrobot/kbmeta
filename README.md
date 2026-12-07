@@ -132,15 +132,49 @@ kbmeta search "<text>" [filters] [-f files|table|json|markdown] [-L <n>] [--fail
 
 - Text is split into terms (stop words dropped) and matched OR-like across
   title, description, technologies, topics, tags and languages.
+- Text may use comma-separated signed terms: `+term` is required, `-term` is
+  excluded, bare terms are OR-ed. `+a,c` means a AND c; `+a,c,d` means
+  a AND (c OR d). Text starting with `-` is accepted as is (`kbmeta search "-wip,git"`);
+  `--` ends options in general.
+  A term cannot be both `+` and `-` (case-insensitive), and at least one
+  positive term is required.
 - Score = field weight × match quality, summed per term and field kind.
   Weights: title 10, description 5, technology 5, topic 4, tag 3, language 2.
-  Match quality: exact word 1.0, word prefix 0.7, substring 0.4.
+  Match quality: exact word 1.0, approved alias 0.9, word prefix 0.7,
+  substring 0.4.
+- Approved aliases (see [vocabulary](#vocabulary)) widen text matching: a term
+  matching a whole alias value scores as the canonical value, within its own
+  namespace (tag, topic, technology, language). The `--tag/--topic/--tech/--lang`
+  filters do not use aliases.
 - Case folding is Unicode-aware (`über` finds `Über`); diacritics are not folded.
 - Filters (`-t -g -o -k -l -n`, same syntax as `query`) restrict candidates and
   never affect the score.
 - Ties are ordered by path; default limit 10.
 
 Full design: [doc/search-cmd.md](doc/search-cmd.md).
+
+## vocabulary
+
+`kbmeta vocabulary` prints distinct indexed tags, topics, technologies and
+languages as JSON. Subcommands manage search alias groups:
+
+```bash
+kbmeta vocabulary dump --output groups.yaml   # groups + uncovered indexed values
+# edit groups.yaml by hand or with an LLM
+kbmeta vocabulary diff groups.yaml            # preview changes, read-only
+kbmeta vocabulary import groups.yaml          # validate and apply
+```
+
+- Import replaces ALL stored groups with the file's content; always start from
+  a fresh `dump`.
+- After each import `.kb/vocab/search-aliases.yaml` is written and the previous
+  snapshot moves to `.kb/vocab/search-aliases.prev.yaml`. Keep the snapshot in
+  git.
+- Quote numeric-looking terms (`"1.10"`) so YAML does not read them as numbers.
+- `--dry-run` makes `import` print the diff only and `dump --output` skip the
+  file.
+
+Design: [doc/specs/2026-12-07-vocabulary-search-aliases-design.md](doc/specs/2026-12-07-vocabulary-search-aliases-design.md).
 
 ## Filter expressions
 

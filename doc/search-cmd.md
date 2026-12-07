@@ -447,6 +447,7 @@ Recommended initial scoring:
 
 ```text
 exact token match       100% of field weight
+approved alias match     90%
 prefix match             70%
 substring match          40%
 ```
@@ -460,6 +461,8 @@ legit     → 4
 ```
 
 Prefer token/word-boundary matching over arbitrary substring matching.
+
+Approved aliases (imported with `kbmeta vocabulary import`) widen text matching: a whole-value match through an alias within the value's own namespace scores 90%. Search text also accepts `+required` and `-excluded` comma-separated terms. See `doc/specs/2026-12-07-vocabulary-search-aliases-design.md`.
 
 The implementation may initially use SQLite `LIKE` if necessary, provided the resulting behaviour remains deterministic.
 
