@@ -11,6 +11,7 @@ mod pipeline;
 mod provider;
 mod query;
 mod vocabulary;
+mod vocabulary_groups;
 
 use clap::Parser;
 use cli::Cli;
