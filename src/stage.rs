@@ -1,0 +1,548 @@
+//! The staging area: where processed notes are written for human review
+//! before they go into the KB.
+//!
+//! [`Stage`] owns the stage folder and the new-terms queue file. It also keeps
+//! an index of which source documents are already staged, so re-running a
+//! batch does not produce `foo_2.md`, `foo_3.md`... duplicates.
+
+use crate::vocab::CompiledVocab;
+use anyhow::{Context, Result};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Kind of note, as chosen by the LLM (the JSON schema restricts it to these).
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub enum DocType {
+    Note,
+    Design,
+    Reference,
+    HowTo,
+    Cheatsheet,
+}
+
+/// Terms not in the controlled vocabulary, per category.
+#[derive(Debug, Deserialize, Serialize, Default, Clone)]
+pub struct NewTerms {
+    #[serde(default)]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub technologies: Vec<String>,
+}
+
+impl NewTerms {
+    pub fn is_empty(&self) -> bool {
+        self.tags.is_empty() && self.topics.is_empty() && self.technologies.is_empty()
+    }
+}
+
+/// The JSON object the LLM returns (shape defined by `schema.yaml`).
+#[derive(Debug, Deserialize)]
+struct LlmResponse {
+    r#type: DocType,
+    title: String,
+    description: String,
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default)]
+    topics: Vec<String>,
+    #[serde(default)]
+    technologies: Vec<String>,
+    #[serde(default)]
+    languages: Vec<String>,
+    filename: String,
+    #[serde(default)]
+    new_terms: NewTerms,
+}
+
+impl LlmResponse {
+    /// Parse the model's reply. Tolerates a Markdown code fence around the
+    /// JSON (```` ```json ... ``` ````): some models add one when constrained
+    /// decoding is off, e.g. when the JSON is pasted into `ingest` by hand.
+    fn parse(raw: &str) -> Result<Self> {
+        let clean = raw
+            .trim()
+            .trim_start_matches("```json")
+            .trim_start_matches("```")
+            .trim_end_matches("```")
+            .trim();
+        serde_json::from_str(clean).context("Invalid LLM JSON")
+    }
+}
+
+/// YAML frontmatter written at the top of every staged note. Field order
+/// here is the order in the file.
+#[derive(Debug, Serialize)]
+struct Frontmatter {
+    r#type: DocType,
+    title: String,
+    description: String,
+    timestamp: String,
+    generated: &'static str,
+    /// Fingerprint of the exact source text this note was produced from (see
+    /// [`source_hash`]). [`Stage::open`] reads it back to detect sources
+    /// that are already staged.
+    source_hash: String,
+    tags: Vec<String>,
+    topics: Vec<String>,
+    technologies: Vec<String>,
+    languages: Vec<String>,
+}
+
+/// The only frontmatter field `Stage::open` needs from existing notes. Every
+/// other key is ignored, so hand-edited notes still parse.
+#[derive(Debug, Deserialize)]
+struct StagedHeader {
+    #[serde(default)]
+    source_hash: Option<String>,
+}
+
+/// Stage folder plus new-terms queue for one batch / one `ingest` call.
+pub struct Stage {
+    dir: PathBuf,
+    queue_path: PathBuf,
+    /// `source_hash` -> staged note produced from that source. Filled from
+    /// disk by `open` and updated by every `ingest`, so duplicates *within*
+    /// one batch (two identical input files) are detected too.
+    staged: HashMap<String, PathBuf>,
+}
+
+impl Stage {
+    /// Open the stage folder (create it if missing) and index the notes
+    /// already in it.
+    ///
+    /// Only top-level `*.md` files are scanned, because `ingest` writes
+    /// notes there and nowhere deeper. Files that can't be read, have no
+    /// frontmatter, or have no `source_hash` (hand-written notes, or notes
+    /// staged by older versions of this tool) are skipped silently. One odd
+    /// file must not block the batch, and the worst case is one more
+    /// re-processing of that source.
+    pub fn open(dir: &Path, queue_path: &Path) -> Result<Self> {
+        fs::create_dir_all(dir)
+            .with_context(|| format!("Failed to create stage folder {:?}", dir))?;
+
+        let mut staged = HashMap::new();
+        let entries =
+            fs::read_dir(dir).with_context(|| format!("Failed to list stage folder {:?}", dir))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(hash) = staged_source_hash(&text)
+            {
+                // `or_insert`: if the same source was staged twice (e.g. with
+                // --force), report the first one found.
+                staged.entry(hash).or_insert(path);
+            }
+        }
+
+        Ok(Self {
+            dir: dir.to_path_buf(),
+            queue_path: queue_path.to_path_buf(),
+            staged,
+        })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The staged note produced from exactly this source text, if any.
+    ///
+    /// This is the duplicate check: callers skip the (slow) LLM call when it
+    /// returns `Some`, unless the user passed `--force`.
+    pub fn find_source(&self, source_md: &str) -> Option<&Path> {
+        self.staged
+            .get(&source_hash(source_md))
+            .map(PathBuf::as_path)
+    }
+
+    /// Normalize an LLM response against the vocabulary and write the staged
+    /// note: YAML frontmatter followed by the original body. Unknown terms
+    /// are appended to the new-terms queue. Returns the note's path.
+    ///
+    /// Always writes. The duplicate policy is the caller's decision (see
+    /// [`Stage::find_source`]). If a note with the same file name exists, the
+    /// new one gets a `_2`, `_3`... suffix rather than overwriting it.
+    pub fn ingest(
+        &mut self,
+        raw_json: &str,
+        original_md: &str,
+        vocab: &CompiledVocab,
+    ) -> Result<PathBuf> {
+        let parsed = LlmResponse::parse(raw_json)?;
+
+        // Map aliases to canonical names, dedupe, and cap each list at the
+        // same limits the schema/prompt ask for.
+        let tags = vocab.tags.normalize_list(&parsed.tags, 5);
+        let topics = vocab.topics.normalize_list(&parsed.topics, 3);
+        let technologies = vocab.technologies.normalize_list(&parsed.technologies, 6);
+        let languages = vocab.languages.normalize_list(&parsed.languages, 3);
+
+        // Unknown terms from both the frontmatter arrays and the LLM's
+        // `new_terms` block go to the review queue. Topics are only ever found
+        // in `new_terms` because the JSON schema restricts `topics` to the
+        // vocab enum; see `VocabIndex::filter_new_terms` for the full rationale.
+        let new_terms = NewTerms {
+            tags: vocab.tags.filter_new_terms(&parsed.new_terms.tags, &tags),
+            topics: vocab
+                .topics
+                .filter_new_terms(&parsed.new_terms.topics, &topics),
+            technologies: vocab
+                .technologies
+                .filter_new_terms(&parsed.new_terms.technologies, &technologies),
+        };
+
+        let hash = source_hash(original_md);
+        let fm = Frontmatter {
+            r#type: parsed.r#type,
+            title: parsed.title.trim().into(),
+            description: parsed.description.trim().into(),
+            timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            generated: "agent",
+            source_hash: hash.clone(),
+            tags,
+            topics,
+            technologies,
+            languages,
+        };
+
+        // Any frontmatter the source already had is replaced by ours, not
+        // merged: the generated metadata is authoritative for staged notes.
+        let body = match split_frontmatter(original_md) {
+            Some((_, body)) => body.trim_start_matches(['\r', '\n']),
+            None => original_md,
+        };
+
+        fs::create_dir_all(&self.dir)?;
+        let out_path = self.unique_path(&sanitize_filename(&parsed.filename));
+        fs::write(
+            &out_path,
+            format!("---\n{}---\n\n{}", serde_yaml::to_string(&fm)?, body),
+        )
+        .with_context(|| format!("Failed to write {:?}", out_path))?;
+
+        if !new_terms.is_empty() {
+            // Reference the note by its *actual* file stem (which may carry a
+            // `_2` suffix), so a queue entry always points at a real file.
+            let source_doc = out_path
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            self.append_new_terms(&fm.timestamp, &source_doc, &new_terms)?;
+        }
+
+        self.staged.insert(hash, out_path.clone());
+        Ok(out_path)
+    }
+
+    /// `<stem>.md`, or `<stem>_2.md`, `<stem>_3.md`... if taken.
+    fn unique_path(&self, stem: &str) -> PathBuf {
+        let mut candidate = self.dir.join(format!("{}.md", stem));
+        let mut counter = 2usize;
+        while candidate.exists() {
+            candidate = self.dir.join(format!("{}_{}.md", stem, counter));
+            counter += 1;
+        }
+        candidate
+    }
+
+    /// Append one JSON line to the new-terms queue (JSONL: one object per
+    /// line, append-only, so concurrent readers never see a half-rewritten file).
+    fn append_new_terms(
+        &self,
+        timestamp: &str,
+        source_doc: &str,
+        new_terms: &NewTerms,
+    ) -> Result<()> {
+        if let Some(p) = self.queue_path.parent() {
+            fs::create_dir_all(p)?;
+        }
+        let line = serde_json::to_string(&serde_json::json!({
+            "timestamp": timestamp,
+            "source_doc": source_doc,
+            "new_terms": new_terms
+        }))?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.queue_path)
+            .with_context(|| format!("Failed to open queue {:?}", self.queue_path))?;
+        writeln!(f, "{}", line)?;
+        Ok(())
+    }
+}
+
+/// Stable fingerprint of a source document: `fnv1a64:<16 hex digits>`.
+///
+/// * Why not `std::hash::DefaultHasher`: its algorithm is not guaranteed
+///   stable across Rust releases, and these hashes are stored on disk.
+/// * Why not SHA-256: it would need another dependency, and this is not
+///   security-sensitive. A collision only means a document is wrongly
+///   treated as "already staged" (fixable with `--force`), and with 64 bits
+///   that is practically impossible at KB scale.
+///
+/// Hashes the exact text, so any edit to the source, including changing
+/// line endings, produces a new hash and the document is processed again.
+pub fn source_hash(text: &str) -> String {
+    const OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+    const PRIME: u64 = 0x0000_0100_0000_01b3;
+    let h = text
+        .bytes()
+        .fold(OFFSET_BASIS, |h, b| (h ^ u64::from(b)).wrapping_mul(PRIME));
+    format!("fnv1a64:{h:016x}")
+}
+
+/// Split `text` into `(frontmatter_yaml, body)` if it starts with a YAML
+/// frontmatter block.
+///
+/// Stricter than a plain `find("\n---")`: the opening `---` must be the very
+/// first line, and the closing delimiter must be a line that is exactly
+/// `---` (trailing `\r` allowed for CRLF files). So `----` or `---text`
+/// inside the YAML does not end the block early. A leading UTF-8 BOM is
+/// ignored. Returns `None` without a complete block; the whole text is then
+/// body.
+pub fn split_frontmatter(text: &str) -> Option<(&str, &str)> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        if line.trim_end_matches(['\r', '\n']) == "---" {
+            return Some((&rest[..offset], &rest[offset + line.len()..]));
+        }
+        offset += line.len();
+    }
+    None
+}
+
+/// `source_hash` from a staged note's frontmatter, if present and valid.
+fn staged_source_hash(text: &str) -> Option<String> {
+    let (yaml, _) = split_frontmatter(text)?;
+    serde_yaml::from_str::<StagedHeader>(yaml).ok()?.source_hash
+}
+
+/// Turn an LLM-proposed filename into a safe file stem.
+///
+/// Keeps `a-z`, `0-9`, `-`; turns runs of whitespace/underscores into a single
+/// `_`; drops everything else (including `/` and `.`, so no path traversal or
+/// hidden files); caps the length at 50 chars. Falls back to `untitled_note`.
+pub fn sanitize_filename(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_us = false;
+    for ch in raw.chars().map(|c| c.to_ascii_lowercase()) {
+        if ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-' {
+            out.push(ch);
+            prev_us = false;
+        } else if (ch == '_' || ch.is_whitespace()) && !prev_us && !out.is_empty() {
+            out.push('_');
+            prev_us = true;
+        }
+    }
+    let stem: String = out.trim_matches('_').chars().take(50).collect();
+    let stem = stem.trim_end_matches('_');
+    if stem.is_empty() {
+        "untitled_note".into()
+    } else {
+        stem.into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::TempDir;
+    use crate::vocab::VocabFile;
+    use serde_json::Value;
+
+    fn vocab() -> CompiledVocab {
+        let v: VocabFile = serde_yaml::from_str(
+            r#"
+topics:
+  - canonical: embedded-databases
+    aliases: [sqlite-storage]
+technologies:
+  - canonical: SQLite
+    aliases: [sqlite3]
+tags:
+  - canonical: version-control
+    aliases: [github]
+"#,
+        )
+        .unwrap();
+        v.compile()
+    }
+
+    /// Minimal valid LLM reply with the given filename and no new terms.
+    fn reply(filename: &str) -> String {
+        format!(
+            r#"{{"type":"Note","title":"T","description":"D","tags":[],"topics":[],
+                "technologies":[],"languages":[],"filename":"{filename}",
+                "new_terms":{{"tags":[],"topics":[],"technologies":[]}}}}"#
+        )
+    }
+
+    fn open(tmp: &TempDir) -> Stage {
+        let dir = tmp.path().join("stage");
+        Stage::open(&dir, &dir.join("new_terms.jsonl")).unwrap()
+    }
+
+    // ---- new-terms queue (review bugs #1/#2) ----
+
+    #[test]
+    fn ingest_queues_new_topics_and_terms_missing_from_main_arrays() {
+        let tmp = TempDir::new("ingest");
+        let mut stage = open(&tmp);
+
+        // `automated-backups` is only in the main array, `GitHub Actions` only
+        // in new_terms, `backup-strategies` is a new topic (only possible in
+        // new_terms, because the schema enum blocks it from `topics`).
+        let response = r#"{
+            "type": "HowTo",
+            "title": "SQLite backup",
+            "description": "Backs up SQLite.",
+            "tags": ["github", "automated-backups"],
+            "topics": ["sqlite-storage"],
+            "technologies": ["sqlite3"],
+            "languages": [],
+            "filename": "sqlite_backup",
+            "new_terms": {
+                "tags": ["github"],
+                "topics": ["backup-strategies"],
+                "technologies": ["GitHub Actions"]
+            }
+        }"#;
+
+        let out = stage.ingest(response, "# Body\n", &vocab()).unwrap();
+
+        let note = fs::read_to_string(&out).unwrap();
+        assert!(note.contains("- version-control"), "{note}");
+        assert!(note.contains("- embedded-databases"), "{note}");
+        assert!(note.contains("- SQLite"), "{note}");
+
+        let queue = fs::read_to_string(tmp.path().join("stage/new_terms.jsonl")).unwrap();
+        let line: Value = serde_json::from_str(queue.trim()).unwrap();
+        assert_eq!(line["source_doc"], "sqlite_backup");
+        let nt = &line["new_terms"];
+        assert_eq!(nt["tags"], serde_json::json!(["automated-backups"]));
+        assert_eq!(nt["topics"], serde_json::json!(["backup-strategies"]));
+        assert_eq!(nt["technologies"], serde_json::json!(["GitHub Actions"]));
+    }
+
+    #[test]
+    fn queue_entry_references_suffixed_file_on_name_collision() {
+        let tmp = TempDir::new("collide");
+        let mut stage = open(&tmp);
+        let with_new_tag = r#"{"type":"Note","title":"T","description":"D","tags":["x-new"],
+            "topics":[],"technologies":[],"languages":[],"filename":"same",
+            "new_terms":{"tags":[],"topics":[],"technologies":[]}}"#;
+
+        stage.ingest(&reply("same"), "doc one", &vocab()).unwrap();
+        let second = stage.ingest(with_new_tag, "doc two", &vocab()).unwrap();
+
+        assert_eq!(second.file_name().unwrap(), "same_2.md");
+        let queue = fs::read_to_string(tmp.path().join("stage/new_terms.jsonl")).unwrap();
+        let line: Value = serde_json::from_str(queue.trim()).unwrap();
+        assert_eq!(line["source_doc"], "same_2");
+    }
+
+    // ---- duplicate detection (review bug #7) ----
+
+    #[test]
+    fn staged_source_is_found_after_reopening_the_stage() {
+        let tmp = TempDir::new("dedup-reopen");
+        let doc = "# WAL\nSome text\n";
+        let out = open(&tmp).ingest(&reply("wal"), doc, &vocab()).unwrap();
+
+        // Fresh `Stage`, as in the next `run` invocation: index rebuilt from disk.
+        let stage = open(&tmp);
+        assert_eq!(stage.find_source(doc), Some(out.as_path()));
+        assert_eq!(stage.find_source("# WAL\nSome other text\n"), None);
+    }
+
+    #[test]
+    fn staged_source_is_found_within_the_same_batch() {
+        let tmp = TempDir::new("dedup-same");
+        let mut stage = open(&tmp);
+        let out = stage.ingest(&reply("a"), "same text", &vocab()).unwrap();
+        assert_eq!(stage.find_source("same text"), Some(out.as_path()));
+    }
+
+    #[test]
+    fn notes_without_source_hash_and_non_md_files_are_ignored() {
+        let tmp = TempDir::new("dedup-ignore");
+        tmp.write("stage/handwritten.md", "---\ntitle: x\n---\nbody");
+        tmp.write("stage/no_frontmatter.md", "just text");
+        tmp.write(
+            "stage/notes.txt",
+            &format!("---\nsource_hash: {}\n---\n", source_hash("doc")),
+        );
+        let stage = open(&tmp);
+        assert!(stage.staged.is_empty(), "{:?}", stage.staged);
+    }
+
+    #[test]
+    fn source_frontmatter_is_replaced_and_hash_recorded() {
+        let tmp = TempDir::new("body");
+        let doc = "---\ntitle: old\n---\n\n# Body\n";
+        let out = open(&tmp).ingest(&reply("b"), doc, &vocab()).unwrap();
+        let note = fs::read_to_string(out).unwrap();
+        assert!(!note.contains("title: old"), "{note}");
+        assert!(note.ends_with("---\n\n# Body\n"), "{note}");
+        assert!(note.contains(&format!("source_hash: {}", source_hash(doc))));
+    }
+
+    #[test]
+    fn source_hash_is_stable_fnv1a64() {
+        // Reference values of 64-bit FNV-1a. If these change, every hash
+        // already stored in staged notes becomes stale.
+        assert_eq!(source_hash(""), "fnv1a64:cbf29ce484222325");
+        assert_eq!(source_hash("a"), "fnv1a64:af63dc4c8601ec8c");
+    }
+
+    // ---- frontmatter splitting ----
+
+    #[test]
+    fn split_frontmatter_basic_and_crlf() {
+        assert_eq!(
+            split_frontmatter("---\na: 1\n---\nbody"),
+            Some(("a: 1\n", "body"))
+        );
+        assert_eq!(
+            split_frontmatter("---\r\na: 1\r\n---\r\nbody"),
+            Some(("a: 1\r\n", "body"))
+        );
+        assert_eq!(split_frontmatter("---\n---\nbody"), Some(("", "body")));
+        assert_eq!(
+            split_frontmatter("\u{feff}---\na: 1\n---\n"),
+            Some(("a: 1\n", ""))
+        );
+    }
+
+    #[test]
+    fn split_frontmatter_rejects_incomplete_or_lookalike_delimiters() {
+        assert_eq!(split_frontmatter("# no frontmatter"), None);
+        assert_eq!(split_frontmatter("---\na: 1\nnever closed"), None);
+        assert_eq!(split_frontmatter("---\na: 1\n----\n---text\n"), None);
+        assert_eq!(split_frontmatter(" ---\na: 1\n---\n"), None);
+    }
+
+    // ---- filenames ----
+
+    #[test]
+    fn sanitize_filename_cases() {
+        assert_eq!(sanitize_filename("SQLite WAL  Mode"), "sqlite_wal_mode");
+        assert_eq!(sanitize_filename("../etc/passwd.md"), "etcpasswdmd");
+        assert_eq!(sanitize_filename("  __ "), "untitled_note");
+        assert_eq!(sanitize_filename(&"a".repeat(80)).len(), 50);
+    }
+}

@@ -1,22 +1,77 @@
+//! Controlled vocabulary.
+//!
+//! `vocab.yaml` is the single source of truth for the canonical names the KB
+//! may use. This module owns everything derived from it:
+//!
+//! * [`VocabEntry`] / [`VocabFile`]: the YAML model, plus rendering the compact
+//!   vocabulary block for the LLM prompt and filling the JSON-schema enums.
+//! * [`VocabIndex`] / [`CompiledVocab`]: case-insensitive alias -> canonical
+//!   lookup used to normalize LLM output.
+//! * [`VocabFile::audit`]: scan an existing KB for unknown or near-duplicate terms.
+
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use strsim::jaro_winkler;
 use walkdir::WalkDir;
 
+/// One controlled term: its canonical spelling plus accepted aliases.
+///
+/// Unknown YAML keys (`note`, `group`, ...) are ignored by serde, so the
+/// vocab file can carry documentation fields this program doesn't use yet.
 #[derive(Debug, Deserialize, Clone)]
 pub struct VocabEntry {
     pub canonical: String,
     #[serde(default)]
     pub aliases: Vec<String>,
-    // #[serde(default)]
-    // pub note: Option<String>,
-    // #[serde(default)]
-    // pub group: Option<String>,
 }
 
+impl VocabEntry {
+    /// Lower-case and drop `-`, `_`, `.` so pure spelling variants compare
+    /// equal (`sqlite-3` == `sqlite_3` == `SQLite.3`).
+    fn squash(s: &str) -> String {
+        s.to_ascii_lowercase().replace(['-', '_', '.'], "")
+    }
+
+    /// Render the entry for the LLM prompt: `canonical (alias1, alias2)`.
+    ///
+    /// Aliases that differ from the canonical only by case or separators are
+    /// left out. They cost prompt tokens and tell the model nothing new.
+    /// With no informative alias left, the result is just `canonical`.
+    pub fn compact_label(&self) -> String {
+        let canon = Self::squash(&self.canonical);
+        let aliases: Vec<&str> = self
+            .aliases
+            .iter()
+            .map(String::as_str)
+            .filter(|a| Self::squash(a) != canon)
+            .collect();
+        if aliases.is_empty() {
+            self.canonical.clone()
+        } else {
+            format!("{} ({})", self.canonical, aliases.join(", "))
+        }
+    }
+
+    /// True if the canonical name or any alias occurs in `lower_text`.
+    ///
+    /// `lower_text` must already be ASCII-lowercased; the caller does that once
+    /// per document instead of once per entry. Plain substring match: cheap,
+    /// but short aliases can give false hits (`git` in "digit"). A false hit
+    /// only adds one entry to the prompt, so that is acceptable here.
+    pub fn mentioned_in(&self, lower_text: &str) -> bool {
+        lower_text.contains(&self.canonical.to_ascii_lowercase())
+            || self
+                .aliases
+                .iter()
+                .any(|a| lower_text.contains(&a.to_ascii_lowercase()))
+    }
+}
+
+/// The whole `vocab.yaml`. Missing categories default to empty lists.
 #[derive(Debug, Deserialize, Default, Clone)]
 pub struct VocabFile {
     #[serde(default)]
@@ -34,8 +89,146 @@ impl VocabFile {
         let raw = fs::read_to_string(path).with_context(|| format!("Failed to read {:?}", path))?;
         serde_yaml::from_str(&raw).context("Invalid vocab.yaml")
     }
+
+    /// Build the lookup indexes used to normalize LLM output.
+    pub fn compile(&self) -> CompiledVocab {
+        CompiledVocab::new(self)
+    }
+
+    /// Build the vocabulary block appended to the system prompt for one document.
+    ///
+    /// * `topics` and `languages` are small closed sets: listed in full (the
+    ///   JSON-schema enum enforces them anyway).
+    /// * `technologies` and `tags` can grow large: only entries mentioned in
+    ///   the document are listed, to keep the prompt short for small local
+    ///   models.
+    pub fn compact_prompt(&self, md: &str) -> String {
+        let lower = md.to_ascii_lowercase();
+        let topics = join_or(self.topics.iter().map(VocabEntry::compact_label), "none");
+        let langs = join_or(self.languages.iter().map(|e| e.canonical.clone()), "none");
+        let techs = join_or(
+            self.technologies
+                .iter()
+                .filter(|e| e.mentioned_in(&lower))
+                .map(VocabEntry::compact_label),
+            "none matched",
+        );
+        let tags = join_or(
+            self.tags
+                .iter()
+                .filter(|e| e.mentioned_in(&lower))
+                .map(VocabEntry::compact_label),
+            "none matched",
+        );
+        format!(
+            "CONTROLLED VOCABULARY (prefer canonical names):\ntopics: {topics}\nlanguages: {langs}\ntechnologies: {techs}\ntags: {tags}"
+        )
+    }
+
+    /// Read the readable YAML schema template and fill it from the vocab
+    /// (see [`VocabFile::fill_schema`]).
+    pub fn load_llm_schema(&self, template_path: &Path) -> Result<Value> {
+        let raw = fs::read_to_string(template_path)
+            .with_context(|| format!("Failed to read schema template {:?}", template_path))?;
+        let template: Value = serde_yaml::from_str(&raw)
+            .with_context(|| format!("Invalid schema template {:?}", template_path))?;
+        Ok(self.fill_schema(template))
+    }
+
+    /// Put the vocab's canonical names into the schema's closed-set enums
+    /// (`topics`, `languages`), so llama-server's grammar can only emit
+    /// controlled values there.
+    pub fn fill_schema(&self, mut schema: Value) -> Value {
+        fill_enum(&mut schema, "topics", &self.topics);
+        fill_enum(&mut schema, "languages", &self.languages);
+        schema
+    }
+
+    /// Count the tags/topics/technologies used in the frontmatter of every
+    /// `*.md` under `kb_dir` and print, per category, the terms that are not
+    /// in the vocab: `[PROMOTE]` if seen at least `min_count` times, `[WATCH]`
+    /// otherwise, plus the closest canonical if it looks like an alias.
+    pub fn audit(&self, kb_dir: &Path, min_count: usize) -> Result<()> {
+        let (mut tags, mut topics, mut techs) = (HashMap::new(), HashMap::new(), HashMap::new());
+
+        for entry in WalkDir::new(kb_dir).into_iter().filter_map(Result::ok) {
+            if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let content = fs::read_to_string(entry.path())?;
+            if let Some(rest) = content.trim_start().strip_prefix("---")
+                && let Some(end) = rest.find("\n---")
+                && let Ok(fm) = serde_yaml::from_str::<NoteFrontmatter>(&rest[..end])
+            {
+                for t in fm.tags {
+                    *tags.entry(t).or_insert(0) += 1;
+                }
+                for t in fm.topics {
+                    *topics.entry(t).or_insert(0) += 1;
+                }
+                for t in fm.technologies {
+                    *techs.entry(t).or_insert(0) += 1;
+                }
+            }
+        }
+
+        audit_group("TAGS", &tags, &self.tags, min_count);
+        audit_group("TOPICS", &topics, &self.topics, min_count);
+        audit_group("TECHNOLOGIES", &techs, &self.technologies, min_count);
+        Ok(())
+    }
 }
 
+/// Join labels with ", ", or return `empty` if there are none. A bare
+/// `topics: ` line would read like an unfinished prompt to the model.
+fn join_or(labels: impl Iterator<Item = String>, empty: &str) -> String {
+    let labels: Vec<String> = labels.collect();
+    if labels.is_empty() {
+        empty.to_string()
+    } else {
+        labels.join(", ")
+    }
+}
+
+/// Fill `/properties/<field>/items/enum` with the canonicals of `entries`.
+///
+/// Only fields whose template declares `items.enum` are touched, so the
+/// template stays in control of which categories are closed sets.
+///
+/// **Empty category:** JSON Schema `"enum": []` matches no value at all.
+/// llama-server turns the schema into a sampling grammar, and an empty
+/// alternative there either fails grammar compilation or produces a grammar
+/// that can't complete. Instead the enum is removed and `maxItems: 0` is
+/// set, so the only valid value is `[]`. New topics can still be proposed via
+/// `new_terms.topics`, which has no enum.
+fn fill_enum(schema: &mut Value, field: &str, entries: &[VocabEntry]) {
+    let Some(prop) = schema.pointer_mut(&format!("/properties/{field}")) else {
+        return;
+    };
+    let Some(slot) = prop.pointer_mut("/items/enum") else {
+        return;
+    };
+
+    if !entries.is_empty() {
+        *slot = Value::Array(
+            entries
+                .iter()
+                .map(|e| Value::String(e.canonical.clone()))
+                .collect(),
+        );
+        return;
+    }
+
+    if let Some(items) = prop.get_mut("items").and_then(Value::as_object_mut) {
+        items.remove("enum");
+    }
+    if let Some(obj) = prop.as_object_mut() {
+        obj.insert("maxItems".into(), Value::from(0));
+    }
+}
+
+/// Case-insensitive lookup from any spelling (canonical or alias) to the
+/// canonical name, for one category.
 #[derive(Debug, Default)]
 pub struct VocabIndex {
     lookup: HashMap<String, String>,
@@ -60,6 +253,8 @@ impl VocabIndex {
         Self { lookup }
     }
 
+    /// Map `raw` to its canonical name. The `bool` is true if it was found in
+    /// the vocab; otherwise the trimmed input is returned unchanged.
     pub fn resolve(&self, raw: &str) -> (String, bool) {
         let trimmed = raw.trim();
         match self.lookup.get(&trimmed.to_ascii_lowercase()) {
@@ -68,6 +263,8 @@ impl VocabIndex {
         }
     }
 
+    /// Resolve every item, drop empties and case-insensitive duplicates, and
+    /// keep at most `max_len` items in their original order.
     pub fn normalize_list(&self, items: &[String], max_len: usize) -> Vec<String> {
         let mut seen = HashSet::new();
         let mut out = Vec::new();
@@ -123,6 +320,7 @@ impl VocabIndex {
     }
 }
 
+/// One [`VocabIndex`] per category, built once per batch.
 pub struct CompiledVocab {
     pub languages: VocabIndex,
     pub topics: VocabIndex,
@@ -141,6 +339,7 @@ impl CompiledVocab {
     }
 }
 
+/// Fields the audit reads from KB notes; everything else is ignored.
 #[derive(Debug, Deserialize, Default)]
 struct NoteFrontmatter {
     #[serde(default)]
@@ -151,6 +350,8 @@ struct NoteFrontmatter {
     technologies: Vec<String>,
 }
 
+/// Rough normal form for near-duplicate detection: lowercase alphanumerics
+/// only, with one trailing `s` removed (`Containers` ~ `container`).
 fn skeleton(s: &str) -> String {
     let cleaned: String = s
         .to_ascii_lowercase()
@@ -158,37 +359,6 @@ fn skeleton(s: &str) -> String {
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
     cleaned.strip_suffix('s').unwrap_or(&cleaned).to_string()
-}
-
-pub fn run_audit(kb_dir: &Path, vocab: &VocabFile, min_count: usize) -> Result<()> {
-    let (mut tags, mut topics, mut techs) = (HashMap::new(), HashMap::new(), HashMap::new());
-
-    for entry in WalkDir::new(kb_dir).into_iter().filter_map(Result::ok) {
-        if entry.path().extension().and_then(|e| e.to_str()) != Some("md") {
-            continue;
-        }
-        let content = fs::read_to_string(entry.path())?;
-        if let Some(rest) = content.trim_start().strip_prefix("---") {
-            if let Some(end) = rest.find("\n---") {
-                if let Ok(fm) = serde_yaml::from_str::<NoteFrontmatter>(&rest[..end]) {
-                    for t in fm.tags {
-                        *tags.entry(t).or_insert(0) += 1;
-                    }
-                    for t in fm.topics {
-                        *topics.entry(t).or_insert(0) += 1;
-                    }
-                    for t in fm.technologies {
-                        *techs.entry(t).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    audit_group("TAGS", &tags, &vocab.tags, min_count);
-    audit_group("TOPICS", &topics, &vocab.topics, min_count);
-    audit_group("TECHNOLOGIES", &techs, &vocab.technologies, min_count);
-    Ok(())
 }
 
 fn audit_group(
@@ -269,6 +439,95 @@ mod tests {
         ])
     }
 
+    /// The real template shipped with the project.
+    fn template() -> Value {
+        serde_yaml::from_str(include_str!("../schema.yaml")).unwrap()
+    }
+
+    // ---- VocabEntry ----
+
+    #[test]
+    fn compact_label_hides_spelling_variant_aliases() {
+        assert_eq!(
+            entry("SQLite", &["sqlite", "sqlite3"]).compact_label(),
+            "SQLite (sqlite3)"
+        );
+        assert_eq!(
+            entry("version-control", &["version_control"]).compact_label(),
+            "version-control"
+        );
+    }
+
+    #[test]
+    fn mentioned_in_checks_canonical_and_aliases() {
+        let e = entry("SQLite", &["sqlite3"]);
+        assert!(e.mentioned_in("run sqlite3 app.db"));
+        assert!(!e.mentioned_in("postgres only"));
+    }
+
+    // ---- VocabFile::fill_schema (review bug #8) ----
+
+    #[test]
+    fn fill_schema_puts_canonicals_into_enums() {
+        let vocab = VocabFile {
+            topics: vec![entry("embedded-databases", &["local-db"])],
+            languages: vec![entry("rust", &[]), entry("sql", &[])],
+            ..Default::default()
+        };
+        let s = vocab.fill_schema(template());
+        assert_eq!(
+            s.pointer("/properties/topics/items/enum").unwrap(),
+            &serde_json::json!(["embedded-databases"])
+        );
+        assert_eq!(
+            s.pointer("/properties/languages/items/enum").unwrap(),
+            &serde_json::json!(["rust", "sql"])
+        );
+        assert_eq!(s.pointer("/properties/topics/maxItems").unwrap(), 3);
+    }
+
+    #[test]
+    fn fill_schema_with_empty_category_forces_empty_array_instead_of_empty_enum() {
+        let vocab = VocabFile {
+            languages: vec![entry("rust", &[])],
+            ..Default::default() // no topics
+        };
+        let s = vocab.fill_schema(template());
+        assert!(
+            s.pointer("/properties/topics/items/enum").is_none(),
+            "empty enum must be removed: {s:#}"
+        );
+        assert_eq!(s.pointer("/properties/topics/maxItems").unwrap(), 0);
+        // Item type is kept, and new topics can still be proposed.
+        assert_eq!(
+            s.pointer("/properties/topics/items/type").unwrap(),
+            "string"
+        );
+        assert!(
+            s.pointer("/properties/new_terms/properties/topics")
+                .is_some()
+        );
+        // The non-empty category is untouched.
+        assert_eq!(s.pointer("/properties/languages/maxItems").unwrap(), 3);
+    }
+
+    #[test]
+    fn fill_schema_leaves_fields_without_enum_alone() {
+        let vocab = VocabFile::default();
+        let s = vocab.fill_schema(template());
+        assert!(s.pointer("/properties/technologies/maxItems").unwrap() == 6);
+        assert!(s.pointer("/properties/technologies/items/enum").is_none());
+    }
+
+    #[test]
+    fn compact_prompt_says_none_for_empty_closed_sets() {
+        let p = VocabFile::default().compact_prompt("doc");
+        assert!(p.contains("topics: none\n"), "{p}");
+        assert!(p.contains("technologies: none matched"), "{p}");
+    }
+
+    // ---- VocabIndex::filter_new_terms (review bugs #1/#2) ----
+
     #[test]
     fn new_term_only_in_proposed_is_queued() {
         // Bug #2 regression: the model listed the term only in `new_terms`, not
@@ -279,8 +538,8 @@ mod tests {
 
     #[test]
     fn new_topic_is_queued_although_main_array_is_enum_constrained() {
-        // Bug #1 regression: the topic index only knows vocab topics. The schema
-        // keeps unknown topics out of `active`, so they arrive only via `proposed`.
+        // Bug #1 regression: the schema keeps unknown topics out of `active`,
+        // so they arrive only via `proposed`.
         let topics = VocabIndex::from_entries(&[entry("embedded-databases", &["local-db"])]);
         let active = strings(&["embedded-databases"]);
         let out = topics.filter_new_terms(&strings(&["backup-strategies"]), &active);
@@ -289,8 +548,6 @@ mod tests {
 
     #[test]
     fn unknown_term_in_active_is_queued_even_if_not_proposed() {
-        // The term reached the note's frontmatter, so it must be reviewed even if
-        // the model forgot to flag it.
         let out = index().filter_new_terms(&[], &strings(&["SQLite", "Kubernetes"]));
         assert_eq!(out, strings(&["Kubernetes"]));
     }

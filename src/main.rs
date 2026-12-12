@@ -1,15 +1,25 @@
+mod archive;
+mod llama;
 mod pipeline;
+mod stage;
+#[cfg(test)]
+mod test_util;
 mod vocab;
 
 use anyhow::{Context, Result};
+use archive::Archive;
 use clap::{Parser, Subcommand};
-use reqwest::blocking::Client;
+use llama::LlamaServer;
+use pipeline::{Outcome, Pipeline};
+use stage::Stage;
 use std::fs;
 use std::io::{self, Read};
 use std::path::PathBuf;
 use std::time::Duration;
-use vocab::{CompiledVocab, VocabFile};
-use walkdir::WalkDir;
+use vocab::VocabFile;
+
+/// Whole-request timeout for one llama-server call, generation included.
+const LLAMA_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Parser)]
 #[command(name = "okf-meta", version, about = "OKF & Tolaria metadata CLI")]
@@ -44,6 +54,9 @@ enum Commands {
         stage_dir: PathBuf,
         #[arg(long, default_value = "./stage/new_terms.jsonl")]
         new_terms_queue: PathBuf,
+        /// Stage the document even if identical source text is already staged
+        #[arg(long)]
+        force: bool,
     },
 
     /// Process a single Markdown file or an entire input folder via llama-server
@@ -83,6 +96,10 @@ enum Commands {
         /// Move processed source files into an archive folder (optional)
         #[arg(long)]
         archive_dir: Option<PathBuf>,
+
+        /// Re-process files whose exact content is already staged
+        #[arg(long)]
+        force: bool,
     },
 
     /// Scan KB directory for frequent new terms and near-duplicate aliases
@@ -105,12 +122,12 @@ fn main() -> Result<()> {
             json_schema,
         } => {
             if json_schema {
-                let compiled = pipeline::load_llm_schema(&schema, &vocab_file)?;
+                let compiled = vocab_file.load_llm_schema(&schema)?;
                 println!("{}", serde_json::to_string_pretty(&compiled)?);
             } else {
                 let md = fs::read_to_string(&doc)
                     .with_context(|| format!("Failed to read {:?}", doc))?;
-                println!("{}", pipeline::build_compact_prompt(&vocab_file, &md));
+                println!("{}", vocab_file.compact_prompt(&md));
             }
         }
 
@@ -119,9 +136,23 @@ fn main() -> Result<()> {
             response,
             stage_dir,
             new_terms_queue,
+            force,
         } => {
             let md =
                 fs::read_to_string(&doc).with_context(|| format!("Failed to read {:?}", doc))?;
+            let mut stage = Stage::open(&stage_dir, &new_terms_queue)?;
+
+            // Same duplicate rule as `run`: identical source text is staged once.
+            // Checked before the response is read, and the message names the
+            // existing note so the user can inspect it or rerun with --force.
+            if !force && let Some(existing) = stage.find_source(&md) {
+                println!(
+                    "Already staged: {} (use --force to stage again)",
+                    existing.display()
+                );
+                return Ok(());
+            }
+
             let raw_json = match response {
                 Some(path) => fs::read_to_string(&path)
                     .with_context(|| format!("Failed to read {:?}", path))?,
@@ -131,9 +162,7 @@ fn main() -> Result<()> {
                     buf
                 }
             };
-            let compiled = CompiledVocab::new(&vocab_file);
-            let out =
-                pipeline::ingest_response(&raw_json, &md, &compiled, &stage_dir, &new_terms_queue)?;
+            let out = stage.ingest(&raw_json, &md, &vocab_file.compile())?;
             println!("Staged: {}", out.display());
         }
 
@@ -147,118 +176,90 @@ fn main() -> Result<()> {
             stage_dir,
             new_terms_queue,
             archive_dir,
+            force,
         } => {
             let base_prompt = fs::read_to_string(&prompt)
                 .with_context(|| format!("Failed to read {:?}", prompt))?;
-            let json_schema = pipeline::load_llm_schema(&schema, &vocab_file)?;
-            let compiled_vocab = CompiledVocab::new(&vocab_file);
+            let json_schema = vocab_file.load_llm_schema(&schema)?;
+            let llama = LlamaServer::new(&endpoint, api_key, model, LLAMA_TIMEOUT)?;
+            let stage = Stage::open(&stage_dir, &new_terms_queue)?;
+            let archive = archive_dir
+                .as_deref()
+                .map(|dir| Archive::new(dir, &input))
+                .transpose()?;
 
-            let client = Client::builder()
-                .timeout(Duration::from_secs(120))
-                .build()?;
-
-            let files: Vec<PathBuf> = if input.is_dir() {
-                let mut found: Vec<PathBuf> = WalkDir::new(&input)
-                    .into_iter()
-                    .filter_map(Result::ok)
-                    .filter(|e| e.file_type().is_file())
-                    .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("md"))
-                    .map(|e| e.into_path())
-                    .collect();
-                found.sort();
-                found
-            } else {
-                vec![input.clone()]
-            };
+            // Never read our own output folders back in as input.
+            let mut excluded = vec![stage.dir()];
+            if let Some(a) = &archive {
+                excluded.push(a.dir());
+            }
+            let files = pipeline::collect_markdown(&input, &excluded);
 
             if files.is_empty() {
                 println!("No .md files found to process.");
                 return Ok(());
             }
 
-            if let Some(ref arch) = archive_dir {
-                fs::create_dir_all(arch)?;
-            }
+            let mut pipeline =
+                Pipeline::new(vocab_file, base_prompt, json_schema, llama, stage, force);
 
-            let mut ok_count = 0usize;
-            let mut err_count = 0usize;
-            // Files that were staged successfully but could not be archived.
-            let mut archive_err_count = 0usize;
+            let mut staged = 0usize;
+            let mut skipped = 0usize;
+            let mut failed = 0usize;
+            // Files that were handled fine but could not be moved to the archive.
+            let mut archive_warnings = 0usize;
 
-            for file_path in &files {
-                let result: Result<PathBuf> = (|| {
-                    let md = fs::read_to_string(file_path)
-                        .with_context(|| format!("Failed to read {:?}", file_path))?;
-                    let compact_vocab = pipeline::build_compact_prompt(&vocab_file, &md);
-
-                    let raw_json = pipeline::call_llama_server(
-                        &client,
-                        &endpoint,
-                        api_key.as_deref(),
-                        &model,
-                        &base_prompt,
-                        &compact_vocab,
-                        &md,
-                        &json_schema,
-                    )?;
-
-                    pipeline::ingest_response(
-                        &raw_json,
-                        &md,
-                        &compiled_vocab,
-                        &stage_dir,
-                        &new_terms_queue,
-                    )
-                })();
-
-                match result {
-                    Ok(out_path) => {
-                        ok_count += 1;
-                        println!("[OK]  {} -> {}", file_path.display(), out_path.display());
-
-                        // Archiving is best-effort and happens only after the note is
-                        // safely staged. A failure here must NOT use `?`: that used
-                        // to abort the whole batch, skip the remaining files and drop
-                        // the summary. Now it's reported per file and counted
-                        // separately, because the note itself was produced fine. The
-                        // source stays in the input folder, so the next run
-                        // reprocesses it and creates a `_2` duplicate in the stage
-                        // folder. The user should be aware of that.
-                        if let Some(ref arch) = archive_dir {
-                            let dest = pipeline::archive_destination(file_path, &input, arch);
-                            if let Err(e) = pipeline::move_file(file_path, &dest) {
-                                archive_err_count += 1;
-                                eprintln!(
-                                    "[WARN] staged but not archived {}: {:#}",
-                                    file_path.display(),
-                                    e
-                                );
-                            }
-                        }
+            for file in &files {
+                match pipeline.process(file) {
+                    Ok(Outcome::Staged(out)) => {
+                        staged += 1;
+                        println!("[OK]   {} -> {}", file.display(), out.display());
+                    }
+                    Ok(Outcome::AlreadyStaged(existing)) => {
+                        skipped += 1;
+                        println!(
+                            "[SKIP] {} (already staged as {})",
+                            file.display(),
+                            existing.display()
+                        );
                     }
                     Err(e) => {
-                        err_count += 1;
-                        eprintln!("[ERR] {}: {:#}", file_path.display(), e);
+                        failed += 1;
+                        eprintln!("[ERR]  {}: {:#}", file.display(), e);
+                        continue; // failed files stay in the input folder for a retry
                     }
+                }
+
+                // Archive both freshly staged and already-staged files. The
+                // second case covers a source whose archiving failed in an
+                // earlier run: it is cleaned up now instead of lingering forever.
+                // Archive errors are warnings, never `?`: one unmovable file
+                // must not abort the rest of the batch.
+                if let Some(archive) = &archive
+                    && let Err(e) = archive.store(file)
+                {
+                    archive_warnings += 1;
+                    eprintln!("[WARN] not archived {}: {:#}", file.display(), e);
                 }
             }
 
             println!(
-                "\nBatch complete: {} succeeded, {} failed (total: {})",
-                ok_count,
-                err_count,
+                "\nBatch complete: {} staged, {} skipped (already staged), {} failed (total: {})",
+                staged,
+                skipped,
+                failed,
                 files.len()
             );
-            if archive_err_count > 0 {
+            if archive_warnings > 0 {
                 println!(
-                    "Archive warnings: {} staged file(s) could not be moved to the archive",
-                    archive_err_count
+                    "Archive warnings: {} file(s) could not be moved to the archive",
+                    archive_warnings
                 );
             }
         }
 
         Commands::Audit { kb_dir, min_count } => {
-            vocab::run_audit(&kb_dir, &vocab_file, min_count)?;
+            vocab_file.audit(&kb_dir, min_count)?;
         }
     }
 
