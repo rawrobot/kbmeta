@@ -255,9 +255,22 @@ impl VocabIndex {
 
     /// Map `raw` to its canonical name. The `bool` is true if it was found in
     /// the vocab; otherwise the trimmed input is returned unchanged.
+    ///
+    /// Also accepts the `Canonical (alias1, alias2)` form. The prompt lists
+    /// vocab entries that way (see `VocabEntry::compact_label`), and small
+    /// models often copy a whole entry verbatim, e.g. `SQLite (sqlite3)`.
+    /// Without this fallback that string was neither normalized nor
+    /// recognized, so it landed in the frontmatter as is and was queued as
+    /// a "new" term. The fallback applies only when the text before the
+    /// parenthesis is itself a known term, so a genuinely new
+    /// `GitHub Actions (CI)` stays unknown and still reaches the review queue.
     pub fn resolve(&self, raw: &str) -> (String, bool) {
         let trimmed = raw.trim();
-        match self.lookup.get(&trimmed.to_ascii_lowercase()) {
+        let known = self.lookup.get(&trimmed.to_ascii_lowercase()).or_else(|| {
+            let head = strip_parenthesized_suffix(trimmed)?;
+            self.lookup.get(&head.to_ascii_lowercase())
+        });
+        match known {
             Some(canon) => (canon.clone(), true),
             None => (trimmed.to_string(), false),
         }
@@ -318,6 +331,15 @@ impl VocabIndex {
             })
             .collect()
     }
+}
+
+/// `"SQLite (sqlite3)"` -> `Some("SQLite")`; `None` if `s` doesn't end
+/// with a ` (...)` group or nothing is left before it.
+fn strip_parenthesized_suffix(s: &str) -> Option<&str> {
+    let inner = s.strip_suffix(')')?;
+    let open = inner.rfind(" (")?;
+    let head = inner[..open].trim_end();
+    (!head.is_empty()).then_some(head)
 }
 
 /// One [`VocabIndex`] per category, built once per batch.
@@ -568,6 +590,39 @@ mod tests {
             &strings(&["GitHub Actions"]),
         );
         assert_eq!(out, strings(&["GitHub Actions", "Nix"]));
+    }
+
+    #[test]
+    fn prompt_label_copied_verbatim_resolves_to_canonical() {
+        // Real output from Qwen3-4B: the model copied `canonical (aliases)`
+        // from the vocab prompt.
+        let idx = index();
+        assert_eq!(idx.resolve("SQLite (sqlite3)"), ("SQLite".into(), true));
+        assert_eq!(idx.resolve(" sqlite3 (sqlite) "), ("SQLite".into(), true));
+        assert_eq!(idx.resolve("Docker (dockerfile)"), ("Docker".into(), true));
+        assert_eq!(
+            idx.normalize_list(&strings(&["SQLite (sqlite3)", "SQLite"]), 5),
+            strings(&["SQLite"])
+        );
+        assert!(
+            idx.filter_new_terms(&strings(&["SQLite (sqlite3)"]), &[])
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn parenthesized_unknown_term_stays_unknown() {
+        let idx = index();
+        assert_eq!(
+            idx.resolve("GitHub Actions (CI)"),
+            ("GitHub Actions (CI)".into(), false)
+        );
+        assert_eq!(idx.resolve("(sqlite3)"), ("(sqlite3)".into(), false));
+        assert_eq!(
+            strip_parenthesized_suffix("SQLite (a) (b)"),
+            Some("SQLite (a)")
+        );
+        assert_eq!(strip_parenthesized_suffix("SQLite"), None);
     }
 
     #[test]
