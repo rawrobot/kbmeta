@@ -9,6 +9,7 @@
 //!   lookup used to normalize LLM output.
 //! * [`VocabFile::audit`]: scan an existing KB for unknown or near-duplicate terms.
 
+use crate::mention::MentionText;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -56,18 +57,11 @@ impl VocabEntry {
         }
     }
 
-    /// True if the canonical name or any alias occurs in `lower_text`.
-    ///
-    /// `lower_text` must already be ASCII-lowercased; the caller does that once
-    /// per document instead of once per entry. Plain substring match: cheap,
-    /// but short aliases can give false hits (`git` in "digit"). A false hit
-    /// only adds one entry to the prompt, so that is acceptable here.
-    pub fn mentioned_in(&self, lower_text: &str) -> bool {
-        lower_text.contains(&self.canonical.to_ascii_lowercase())
-            || self
-                .aliases
-                .iter()
-                .any(|a| lower_text.contains(&a.to_ascii_lowercase()))
+    /// True if the canonical name or any alias occurs in `text` as a whole
+    /// word (see [`MentionText`] for the exact rules: case-insensitive, URLs
+    /// ignored, `git` does not match inside `github`).
+    pub fn mentioned_in(&self, text: &MentionText) -> bool {
+        text.contains_word(&self.canonical) || self.aliases.iter().any(|a| text.contains_word(a))
     }
 }
 
@@ -97,31 +91,35 @@ impl VocabFile {
 
     /// Build the vocabulary block appended to the system prompt for one document.
     ///
-    /// * `topics` and `languages` are small closed sets: listed in full (the
-    ///   JSON-schema enum enforces them anyway).
+    /// The block is only a spelling hint: the model may name any term, and
+    /// the code sorts every value into a known term or a candidate
+    /// (`VocabIndex::classify`).
+    ///
+    /// * `topics` and `languages` are small sets: listed in full.
     /// * `technologies` and `tags` can grow large: only entries mentioned in
     ///   the document are listed, to keep the prompt short for small local
     ///   models.
     pub fn compact_prompt(&self, md: &str) -> String {
-        let lower = md.to_ascii_lowercase();
+        // Built once per document; every entry below is looked up in it.
+        let text = MentionText::new(md);
         let topics = join_or(self.topics.iter().map(VocabEntry::compact_label), "none");
         let langs = join_or(self.languages.iter().map(|e| e.canonical.clone()), "none");
         let techs = join_or(
             self.technologies
                 .iter()
-                .filter(|e| e.mentioned_in(&lower))
+                .filter(|e| e.mentioned_in(&text))
                 .map(VocabEntry::compact_label),
             "none matched",
         );
         let tags = join_or(
             self.tags
                 .iter()
-                .filter(|e| e.mentioned_in(&lower))
+                .filter(|e| e.mentioned_in(&text))
                 .map(VocabEntry::compact_label),
             "none matched",
         );
         format!(
-            "CONTROLLED VOCABULARY (prefer canonical names):\ntopics: {topics}\nlanguages: {langs}\ntechnologies: {techs}\ntags: {tags}"
+            "VOCABULARY (use these spellings when a term fits; other terms are welcome):\ntopics: {topics}\nlanguages: {langs}\ntechnologies: {techs}\ntags: {tags}"
         )
     }
 
@@ -135,9 +133,14 @@ impl VocabFile {
         Ok(self.fill_schema(template))
     }
 
-    /// Put the vocab's canonical names into the schema's closed-set enums
-    /// (`topics`, `languages`), so llama-server's grammar can only emit
-    /// controlled values there.
+    /// Put the vocab's canonical names into the schema's enums for `topics`
+    /// and `languages`, **if** the template declares one (`items.enum: []`).
+    ///
+    /// The shipped `schema.yaml` has no enums: the model answers freely and
+    /// unknown terms become candidates for vocabulary review. A template
+    /// with an enum turns that field into a closed set again, and then
+    /// llama-server's grammar can only emit controlled values there (and no
+    /// candidates can be discovered for it).
     pub fn fill_schema(&self, mut schema: Value) -> Value {
         fill_enum(&mut schema, "topics", &self.topics);
         fill_enum(&mut schema, "languages", &self.languages);
@@ -199,8 +202,7 @@ fn join_or(labels: impl Iterator<Item = String>, empty: &str) -> String {
 /// llama-server turns the schema into a sampling grammar, and an empty
 /// alternative there either fails grammar compilation or produces a grammar
 /// that can't complete. Instead the enum is removed and `maxItems: 0` is
-/// set, so the only valid value is `[]`. New topics can still be proposed via
-/// `new_terms.topics`, which has no enum.
+/// set, so the only valid value is `[]`.
 fn fill_enum(schema: &mut Value, field: &str, entries: &[VocabEntry]) {
     let Some(prop) = schema.pointer_mut(&format!("/properties/{field}")) else {
         return;
@@ -232,25 +234,162 @@ fn fill_enum(schema: &mut Value, field: &str, entries: &[VocabEntry]) {
 #[derive(Debug, Default)]
 pub struct VocabIndex {
     lookup: HashMap<String, String>,
+    /// Lowercased canonical -> every spelling of it (canonical + aliases).
+    /// Lets the mention guard in [`VocabIndex::classify`] accept a known
+    /// term when the document uses any of its spellings: the model may say
+    /// `rust` while the document only says `cargo build`.
+    spellings: HashMap<String, Vec<String>>,
+}
+
+/// How an unknown term is spelled when it becomes a candidate, so the
+/// review queue sees one entry per term instead of every spelling the model
+/// happened to produce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CandidateStyle {
+    /// Tags and topics: lowercase-kebab (`Actor Model` -> `actor-model`).
+    Kebab,
+    /// Languages: lowercase (`Erlang` -> `erlang`).
+    Lower,
+    /// Technologies: the spelling as given (`Tokio`, `SQLite`): official
+    /// casing is information worth keeping. Only trimmed.
+    AsIs,
+}
+
+impl CandidateStyle {
+    pub fn apply(self, s: &str) -> String {
+        let s = s.trim();
+        match self {
+            Self::AsIs => s.to_string(),
+            Self::Lower => s.to_lowercase(),
+            Self::Kebab => {
+                // Whitespace and `_` become `-`; runs of `-` collapse to one;
+                // leading/trailing `-` go away.
+                let mut out = String::with_capacity(s.len());
+                for c in s.to_lowercase().chars() {
+                    let c = if c.is_whitespace() || c == '_' {
+                        '-'
+                    } else {
+                        c
+                    };
+                    if !(c == '-' && (out.is_empty() || out.ends_with('-'))) {
+                        out.push(c);
+                    }
+                }
+                out.trim_end_matches('-').to_string()
+            }
+        }
+    }
+}
+
+/// Result of [`VocabIndex::classify`] for one field.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Classified {
+    /// Canonical names of known terms: these go into the note's main field.
+    pub known: Vec<String>,
+    /// Unknown terms, styled: these go into the note's `candidates:` and the
+    /// review queue.
+    pub candidates: Vec<String>,
 }
 
 impl VocabIndex {
     pub fn from_entries(entries: &[VocabEntry]) -> Self {
         let mut lookup = HashMap::new();
+        let mut spellings: HashMap<String, Vec<String>> = HashMap::new();
         for entry in entries {
             let canon = entry.canonical.trim().to_string();
             if canon.is_empty() {
                 continue;
             }
             lookup.insert(canon.to_ascii_lowercase(), canon.clone());
+            let all = spellings.entry(canon.to_ascii_lowercase()).or_default();
+            all.push(canon.clone());
             for alias in &entry.aliases {
                 let a = alias.trim().to_ascii_lowercase();
                 if !a.is_empty() {
-                    lookup.insert(a, canon.clone());
+                    lookup.insert(a.clone(), canon.clone());
+                    all.push(a);
                 }
             }
         }
-        Self { lookup }
+        Self { lookup, spellings }
+    }
+
+    /// Sort the model's values for one field into known terms and candidates.
+    ///
+    /// This is where "the model describes, the code classifies" happens: the
+    /// schema no longer restricts values to the vocabulary, so the model can
+    /// say what the document is really about, and this method decides what is
+    /// known. Unknown terms are not dropped: they become candidates for the
+    /// periodic vocabulary review.
+    ///
+    /// For each item, in order:
+    ///
+    /// 1. Blank after trimming: skipped.
+    /// 2. Known (canonical, alias, or `Canonical (aliases)` copied from the
+    ///    prompt, see [`VocabIndex::resolve`]): its canonical name goes to
+    ///    `known`, deduped case-insensitively, at most `max_known`.
+    /// 3. Unknown: styled with `style`, then goes to `candidates`, deduped
+    ///    case-insensitively, at most `max_candidates`. A value whose styled
+    ///    form is a known spelling (`Actor Model` -> `actor-model`) counts as
+    ///    known instead (step 2).
+    ///
+    /// With a `guard`, an item is kept only if the document mentions it as
+    /// a whole word: a known term through any of its spellings, an unknown
+    /// term as written. This stops the model from inventing languages and
+    /// technologies (e.g. `sql` and `bash` for an article with only Rust
+    /// code). Pass `None` for abstract fields (tags, topics), whose names
+    /// rarely appear verbatim in the text.
+    pub fn classify(
+        &self,
+        items: &[String],
+        max_known: usize,
+        max_candidates: usize,
+        style: CandidateStyle,
+        guard: Option<&MentionText>,
+    ) -> Classified {
+        let mut out = Classified::default();
+        let mut seen_known = HashSet::new();
+        let mut seen_candidates = HashSet::new();
+        for item in items {
+            let raw = item.trim();
+            if raw.is_empty() {
+                continue;
+            }
+            // Try the value as given, then in candidate style: the model
+            // writes prose (`Actor Model`) while vocab slugs are kebab
+            // (`actor-model`). Either spelling hitting the vocab means known.
+            let styled = style.apply(raw);
+            let (resolved, is_known) = match self.resolve(raw) {
+                (_, false) => match self.lookup.get(&styled.to_ascii_lowercase()) {
+                    Some(canon) => (canon.clone(), true),
+                    None => (raw.to_string(), false),
+                },
+                hit => hit,
+            };
+            if is_known {
+                let mentioned = guard.is_none_or(|text| {
+                    self.spellings
+                        .get(&resolved.to_ascii_lowercase())
+                        .is_some_and(|all| all.iter().any(|sp| text.contains_word(sp)))
+                });
+                if mentioned
+                    && out.known.len() < max_known
+                    && seen_known.insert(resolved.to_lowercase())
+                {
+                    out.known.push(resolved);
+                }
+            } else {
+                let mentioned = guard.is_none_or(|text| text.contains_word(raw));
+                if mentioned
+                    && !styled.is_empty()
+                    && out.candidates.len() < max_candidates
+                    && seen_candidates.insert(styled.to_lowercase())
+                {
+                    out.candidates.push(styled);
+                }
+            }
+        }
+        out
     }
 
     /// Map `raw` to its canonical name. The `bool` is true if it was found in
@@ -274,62 +413,6 @@ impl VocabIndex {
             Some(canon) => (canon.clone(), true),
             None => (trimmed.to_string(), false),
         }
-    }
-
-    /// Resolve every item, drop empties and case-insensitive duplicates, and
-    /// keep at most `max_len` items in their original order.
-    pub fn normalize_list(&self, items: &[String], max_len: usize) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
-        for item in items {
-            let (resolved, _) = self.resolve(item);
-            if !resolved.is_empty() && seen.insert(resolved.to_ascii_lowercase()) {
-                out.push(resolved);
-                if out.len() >= max_len {
-                    break;
-                }
-            }
-        }
-        out
-    }
-
-    /// Collect the terms that are NOT in the controlled vocabulary and therefore
-    /// need human review in the new-terms queue.
-    ///
-    /// Two sources are scanned, in this order:
-    ///
-    /// 1. `active`   - the normalized list that is actually written into the note's
-    ///    frontmatter. Any unknown term here already reached the KB, so it must be
-    ///    queued even if the LLM forgot to flag it in `new_terms`.
-    /// 2. `proposed` - the LLM's own `new_terms.<category>` list.
-    ///
-    /// Earlier versions only queued a proposed term if it ALSO appeared in
-    /// `active`. That silently dropped:
-    ///
-    /// * every new **topic**: `schema.yaml` constrains `topics` to the vocab enum,
-    ///   so an unknown topic can never be in `active` - it can only be proposed;
-    /// * any tag/technology the model put only in `new_terms` (small local models
-    ///   regularly ignore the "also include them in the main arrays" instruction).
-    ///
-    /// Terms that resolve to a known canonical (directly or via an alias) are never
-    /// queued. Output is de-duplicated case-insensitively, keeps first-seen order,
-    /// and uses the spelling of the first occurrence.
-    pub fn filter_new_terms(&self, proposed: &[String], active: &[String]) -> Vec<String> {
-        let mut seen = HashSet::new();
-        active
-            .iter()
-            .chain(proposed.iter())
-            .filter_map(|item| {
-                let (resolved, is_known) = self.resolve(item);
-                // Empty strings and vocab hits are not "new"; `seen.insert` is
-                // evaluated last so known terms don't occupy the dedupe set.
-                if resolved.is_empty() || is_known {
-                    return None;
-                }
-                seen.insert(resolved.to_ascii_lowercase())
-                    .then_some(resolved)
-            })
-            .collect()
     }
 }
 
@@ -466,6 +549,19 @@ mod tests {
         serde_yaml::from_str(include_str!("../schema.yaml")).unwrap()
     }
 
+    /// A template that still restricts topics/languages to the vocab, as the
+    /// shipped one did before candidates. `fill_enum` keeps supporting it
+    /// for users who want a closed list.
+    fn enum_template() -> Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "topics": {"type": "array", "items": {"type": "string", "enum": []}, "maxItems": 3},
+                "languages": {"type": "array", "items": {"type": "string", "enum": []}, "maxItems": 3}
+            }
+        })
+    }
+
     // ---- VocabEntry ----
 
     #[test]
@@ -483,8 +579,17 @@ mod tests {
     #[test]
     fn mentioned_in_checks_canonical_and_aliases() {
         let e = entry("SQLite", &["sqlite3"]);
-        assert!(e.mentioned_in("run sqlite3 app.db"));
-        assert!(!e.mentioned_in("postgres only"));
+        assert!(e.mentioned_in(&MentionText::new("run sqlite3 app.db")));
+        assert!(!e.mentioned_in(&MentionText::new("postgres only")));
+    }
+
+    #[test]
+    fn mentioned_in_uses_word_boundaries() {
+        // Real false hit: alias `git` matched inside a GitHub link and offered
+        // the version-control tag for an article about the actor model.
+        let e = entry("version-control", &["git"]);
+        assert!(!e.mentioned_in(&MentionText::new("https://github.com/a/b")));
+        assert!(e.mentioned_in(&MentionText::new("commit with git")));
     }
 
     // ---- VocabFile::fill_schema (review bug #8) ----
@@ -496,7 +601,7 @@ mod tests {
             languages: vec![entry("rust", &[]), entry("sql", &[])],
             ..Default::default()
         };
-        let s = vocab.fill_schema(template());
+        let s = vocab.fill_schema(enum_template());
         assert_eq!(
             s.pointer("/properties/topics/items/enum").unwrap(),
             &serde_json::json!(["embedded-databases"])
@@ -514,23 +619,46 @@ mod tests {
             languages: vec![entry("rust", &[])],
             ..Default::default() // no topics
         };
-        let s = vocab.fill_schema(template());
+        let s = vocab.fill_schema(enum_template());
         assert!(
             s.pointer("/properties/topics/items/enum").is_none(),
             "empty enum must be removed: {s:#}"
         );
         assert_eq!(s.pointer("/properties/topics/maxItems").unwrap(), 0);
-        // Item type is kept, and new topics can still be proposed.
+        // Item type is kept.
         assert_eq!(
             s.pointer("/properties/topics/items/type").unwrap(),
             "string"
         );
-        assert!(
-            s.pointer("/properties/new_terms/properties/topics")
-                .is_some()
-        );
         // The non-empty category is untouched.
         assert_eq!(s.pointer("/properties/languages/maxItems").unwrap(), 3);
+    }
+
+    #[test]
+    fn shipped_schema_has_no_enums_and_no_new_terms() {
+        // The model must be free to name terms outside the vocab; the code
+        // sorts them into known terms and candidates (`VocabIndex::classify`).
+        let vocab = VocabFile {
+            topics: vec![entry("embedded-databases", &[])],
+            languages: vec![entry("rust", &[])],
+            ..Default::default()
+        };
+        let s = vocab.fill_schema(template());
+        assert!(
+            s.pointer("/properties/topics/items/enum").is_none(),
+            "{s:#}"
+        );
+        assert!(
+            s.pointer("/properties/languages/items/enum").is_none(),
+            "{s:#}"
+        );
+        assert!(s.pointer("/properties/new_terms").is_none(), "{s:#}");
+        let required = s["required"].as_array().unwrap();
+        assert!(
+            !required.contains(&Value::from("new_terms")),
+            "{required:?}"
+        );
+        assert_eq!(s.pointer("/properties/topics/maxItems").unwrap(), 3);
     }
 
     #[test]
@@ -548,50 +676,6 @@ mod tests {
         assert!(p.contains("technologies: none matched"), "{p}");
     }
 
-    // ---- VocabIndex::filter_new_terms (review bugs #1/#2) ----
-
-    #[test]
-    fn new_term_only_in_proposed_is_queued() {
-        // Bug #2 regression: the model listed the term only in `new_terms`, not
-        // in the main array. It used to be dropped silently.
-        let out = index().filter_new_terms(&strings(&["GitHub Actions"]), &[]);
-        assert_eq!(out, strings(&["GitHub Actions"]));
-    }
-
-    #[test]
-    fn new_topic_is_queued_although_main_array_is_enum_constrained() {
-        // Bug #1 regression: the schema keeps unknown topics out of `active`,
-        // so they arrive only via `proposed`.
-        let topics = VocabIndex::from_entries(&[entry("embedded-databases", &["local-db"])]);
-        let active = strings(&["embedded-databases"]);
-        let out = topics.filter_new_terms(&strings(&["backup-strategies"]), &active);
-        assert_eq!(out, strings(&["backup-strategies"]));
-    }
-
-    #[test]
-    fn unknown_term_in_active_is_queued_even_if_not_proposed() {
-        let out = index().filter_new_terms(&[], &strings(&["SQLite", "Kubernetes"]));
-        assert_eq!(out, strings(&["Kubernetes"]));
-    }
-
-    #[test]
-    fn known_canonicals_and_aliases_are_never_queued() {
-        let out = index().filter_new_terms(
-            &strings(&["sqlite3", "SQLITE", "Dockerfile", "  "]),
-            &strings(&["SQLite"]),
-        );
-        assert!(out.is_empty(), "got {:?}", out);
-    }
-
-    #[test]
-    fn output_is_deduplicated_case_insensitively_keeping_first_spelling() {
-        let out = index().filter_new_terms(
-            &strings(&["github actions", "Nix", "NIX"]),
-            &strings(&["GitHub Actions"]),
-        );
-        assert_eq!(out, strings(&["GitHub Actions", "Nix"]));
-    }
-
     #[test]
     fn prompt_label_copied_verbatim_resolves_to_canonical() {
         // Real output from Qwen3-4B: the model copied `canonical (aliases)`
@@ -600,14 +684,15 @@ mod tests {
         assert_eq!(idx.resolve("SQLite (sqlite3)"), ("SQLite".into(), true));
         assert_eq!(idx.resolve(" sqlite3 (sqlite) "), ("SQLite".into(), true));
         assert_eq!(idx.resolve("Docker (dockerfile)"), ("Docker".into(), true));
-        assert_eq!(
-            idx.normalize_list(&strings(&["SQLite (sqlite3)", "SQLite"]), 5),
-            strings(&["SQLite"])
+        let c = idx.classify(
+            &strings(&["SQLite (sqlite3)"]),
+            6,
+            8,
+            CandidateStyle::AsIs,
+            None,
         );
-        assert!(
-            idx.filter_new_terms(&strings(&["SQLite (sqlite3)"]), &[])
-                .is_empty()
-        );
+        assert_eq!(c.known, strings(&["SQLite"]));
+        assert!(c.candidates.is_empty());
     }
 
     #[test]
@@ -625,9 +710,117 @@ mod tests {
         assert_eq!(strip_parenthesized_suffix("SQLite"), None);
     }
 
+    // ---- VocabIndex::classify ----
+
     #[test]
-    fn normalize_list_maps_aliases_dedupes_and_truncates() {
-        let out = index().normalize_list(&strings(&["sqlite3", "SQLite", "dockerfile", "Nix"]), 2);
-        assert_eq!(out, strings(&["SQLite", "Docker"]));
+    fn known_variants_go_to_known_never_candidates() {
+        let c = index().classify(
+            &strings(&["SQLITE", "sqlite3", "SQLite (sqlite3)", "Tokio"]),
+            6,
+            8,
+            CandidateStyle::AsIs,
+            None,
+        );
+        assert_eq!(c.known, strings(&["SQLite"]));
+        assert_eq!(c.candidates, strings(&["Tokio"]));
+    }
+
+    #[test]
+    fn blank_values_are_ignored() {
+        let c = index().classify(
+            &strings(&["", "  ", "Nix"]),
+            6,
+            8,
+            CandidateStyle::AsIs,
+            None,
+        );
+        assert!(c.known.is_empty());
+        assert_eq!(c.candidates, strings(&["Nix"]));
+    }
+
+    #[test]
+    fn candidates_are_styled_deduped_and_capped() {
+        let c = VocabIndex::default().classify(
+            &strings(&["Actor Model", "actor-model", "Fault_Tolerance", "a", "b"]),
+            3,
+            3,
+            CandidateStyle::Kebab,
+            None,
+        );
+        assert_eq!(
+            c.candidates,
+            strings(&["actor-model", "fault-tolerance", "a"])
+        );
+    }
+
+    #[test]
+    fn kebab_style_collapses_and_trims_dashes() {
+        assert_eq!(
+            CandidateStyle::Kebab.apply("  --Message  Passing__ - x- "),
+            "message-passing-x"
+        );
+        assert_eq!(CandidateStyle::Lower.apply(" Erlang "), "erlang");
+        assert_eq!(CandidateStyle::AsIs.apply(" Tokio "), "Tokio");
+    }
+
+    #[test]
+    fn styled_spelling_of_known_topic_is_known() {
+        // The model writes prose ("Actor Model"); the vocab has kebab slugs.
+        let topics = VocabIndex::from_entries(&[entry("actor-model", &[])]);
+        let c = topics.classify(
+            &strings(&["Actor Model"]),
+            3,
+            8,
+            CandidateStyle::Kebab,
+            None,
+        );
+        assert_eq!(c.known, strings(&["actor-model"]));
+        assert!(c.candidates.is_empty());
+    }
+
+    #[test]
+    fn technologies_keep_first_spelling() {
+        let c = VocabIndex::default().classify(
+            &strings(&["Tokio", "tokio"]),
+            6,
+            8,
+            CandidateStyle::AsIs,
+            None,
+        );
+        assert_eq!(c.candidates, strings(&["Tokio"]));
+    }
+
+    #[test]
+    fn guard_drops_unmentioned_known_and_unknown() {
+        // Real failure: languages [rust, sql, bash] for an article with only
+        // Rust code. `sh` must not match inside "Shared".
+        let langs = VocabIndex::from_entries(&[
+            entry("rust", &["rs"]),
+            entry("bash", &["sh"]),
+            entry("sql", &["sqlite"]),
+        ]);
+        let doc = MentionText::new("```rust\nfn main(){}\n```\nShared state. Erlang too.");
+        let c = langs.classify(
+            &strings(&["Rust", "bash", "sql", "Erlang", "haskell"]),
+            3,
+            8,
+            CandidateStyle::Lower,
+            Some(&doc),
+        );
+        assert_eq!(c.known, strings(&["rust"]));
+        assert_eq!(c.candidates, strings(&["erlang"]));
+    }
+
+    #[test]
+    fn guard_accepts_known_via_alias() {
+        let langs = VocabIndex::from_entries(&[entry("rust", &["cargo"])]);
+        let c = langs.classify(
+            &strings(&["rust"]),
+            3,
+            8,
+            CandidateStyle::Lower,
+            Some(&MentionText::new("run cargo build")),
+        );
+        assert_eq!(c.known, strings(&["rust"]));
     }
 }

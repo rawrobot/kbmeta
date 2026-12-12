@@ -1,6 +1,6 @@
 type: object
 additionalProperties: false
-required: [type, title, description, tags, topics, technologies, languages, filename, new_terms]
+required: [type, title, description, tags, topics, technologies, languages, filename]
 properties:
   type:
     type: string
@@ -9,15 +9,18 @@ properties:
     type: string
   description:
     type: string
+  # No enums on tags/topics/technologies/languages: the model names what the
+  # document is about, and the code sorts each value into a known vocabulary
+  # term or a candidate for vocabulary review (see VocabIndex::classify).
+  # An `items.enum: []` here is still filled from vocab.yaml if you want a
+  # closed list for a field.
   tags:
     type: array
     items: { type: string }
     maxItems: 5
   topics:
     type: array
-    items:
-      type: string
-      enum: []
+    items: { type: string }
     maxItems: 3
   technologies:
     type: array
@@ -25,17 +28,7 @@ properties:
     maxItems: 6
   languages:
     type: array
-    items:
-      type: string
-      enum: []
+    items: { type: string }
     maxItems: 3
   filename:
     type: string
-  new_terms:
-    type: object
-    additionalProperties: false
-    required: [tags, topics, technologies]
-    properties:
-      tags: { type: array, items: { type: string } }
-      topics: { type: array, items: { type: string } }
-      technologies: { type: array, items: { type: string } }

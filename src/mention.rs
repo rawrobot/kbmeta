@@ -1,0 +1,192 @@
+//! Whole-word, case-insensitive "does this document mention X?" checks.
+//!
+//! Used for two things:
+//!
+//! * choosing which technologies/tags the prompt offers
+//!   (`VocabFile::compact_prompt`), and
+//! * the guard against invented values: a language or technology the model
+//!   returns is kept only if the document mentions it
+//!   (`VocabIndex::classify`).
+//!
+//! Plain substring search was not good enough: the alias `git` matched inside
+//! a `https://github.com/...` link and offered the `version-control` tag for
+//! an article that never talks about version control, and `sh` (alias of
+//! bash) matches "shared", "show", "crash"... in almost any text.
+//!
+//! Rules:
+//!
+//! * **Whole words.** An occurrence counts only if the characters right
+//!   before and after it are not word characters (or are the start or end of
+//!   the text). Word characters are alphanumerics plus `+` and `#`, so `C++`
+//!   and `C#` are words and `c` does not match inside them. `-`, `.`, `/`
+//!   and all other punctuation are boundaries, so `tokio` matches in
+//!   `tokio-rs` and `otp` in `Erlang/OTP`. Multi-word terms (`erlang/otp`,
+//!   `actor model`) work the same way: the whole phrase must be bounded.
+//! * **URLs are ignored.** Everything from `http://` or `https://` up to
+//!   the next whitespace, `)`, `]` or `>` is removed before matching. So are
+//!   scheme-less links: a whitespace-delimited token that starts with `www.`
+//!   or looks like `host.tld/path` (a dot before the first `/`). A link says
+//!   where something is hosted, not what the document is about: in
+//!   `github.com/tokio-rs/tokio`, `rs` is not the Rust alias.
+//! * **Case-insensitive**, Unicode-aware (`str::to_lowercase`). Both the text
+//!   and the term are lowered, and all slicing happens in the lowered text,
+//!   so byte offsets always agree.
+//!
+//! A code fence's info string counts as a mention (```` ```erlang ```` mentions
+//! erlang): backticks are not word characters. That is what we want, since a
+//! code block in a language is strong evidence the document uses it.
+
+/// A document prepared for repeated whole-word lookups: lowercased once,
+/// URLs removed once. Build one per document and query it many times.
+#[derive(Debug, Clone)]
+pub struct MentionText {
+    lower: String,
+}
+
+impl MentionText {
+    pub fn new(document: &str) -> Self {
+        Self {
+            lower: strip_bare_domains(&strip_urls(&document.to_lowercase())),
+        }
+    }
+
+    /// True if `term` (trimmed, case-insensitive) occurs as a whole word or
+    /// phrase. An empty term is never mentioned.
+    pub fn contains_word(&self, term: &str) -> bool {
+        let term = term.trim().to_lowercase();
+        if term.is_empty() {
+            return false;
+        }
+        self.lower.match_indices(&term).any(|(start, found)| {
+            let before = self.lower[..start].chars().next_back();
+            let after = self.lower[start + found.len()..].chars().next();
+            !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
+        })
+    }
+}
+
+/// Replace scheme-less links with one space each (see the module docs).
+///
+/// Works token by token (whitespace-delimited), after `strip_urls`. A token
+/// is a link if, ignoring leading `(`, `[`, `<`, it starts with `www.` or its
+/// part before the first `/` contains a dot and only host characters
+/// (alphanumerics, `.`, `-`). That keeps `erlang/otp` (no dot) and
+/// `serde.json` (no slash) as words.
+fn strip_bare_domains(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for piece in text.split_inclusive(char::is_whitespace) {
+        let token = piece.trim_end().trim_start_matches(['(', '[', '<']);
+        if looks_like_bare_link(token) {
+            // Keep the whitespace that ended the piece, so lines stay lines.
+            out.push(' ');
+            out.push_str(&piece[piece.trim_end().len()..]);
+        } else {
+            out.push_str(piece);
+        }
+    }
+    out
+}
+
+fn looks_like_bare_link(token: &str) -> bool {
+    if token.starts_with("www.") {
+        return true;
+    }
+    let Some((host, _path)) = token.split_once('/') else {
+        return false;
+    };
+    host.contains('.')
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '.' || c == '-')
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '+' || c == '#'
+}
+
+/// Replace every `http://` / `https://` URL with one space. The space keeps
+/// the words on either side apart (`see<url>git` must not become `seegit`).
+fn strip_urls(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest
+        .find("http://")
+        .into_iter()
+        .chain(rest.find("https://"))
+        .min()
+    {
+        out.push_str(&rest[..pos]);
+        out.push(' ');
+        let url = &rest[pos..];
+        let end = url
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>'))
+            .unwrap_or(url.len());
+        rest = &url[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_words_only() {
+        let t = MentionText::new("We use Git daily. Shared state and crash.");
+        assert!(t.contains_word("git"));
+        assert!(t.contains_word("GIT"));
+        assert!(!t.contains_word("sh")); // not inside "shared"/"crash"
+    }
+
+    #[test]
+    fn urls_are_ignored() {
+        let t =
+            MentionText::new("see https://github.com/x/git-tool) and [link](http://sqlite.org)");
+        assert!(!t.contains_word("github"));
+        assert!(!t.contains_word("git"));
+        assert!(!t.contains_word("sqlite"));
+    }
+
+    #[test]
+    fn bare_domain_links_are_ignored_too() {
+        // Review finding: `rs` (alias of rust) matched inside `tokio-rs` of
+        // a scheme-less link, and `github` was taken as a mention.
+        let t = MentionText::new("Source: github.com/tokio-rs/tokio, see www.erlang.org too.");
+        assert!(!t.contains_word("rs"));
+        assert!(!t.contains_word("github"));
+        assert!(!t.contains_word("erlang"));
+        assert!(t.contains_word("source"));
+        assert!(t.contains_word("see"));
+        // Ordinary dotted words and paths are not links.
+        let t = MentionText::new("Use serde.json and Erlang/OTP; e.g. this.");
+        assert!(t.contains_word("serde"));
+        assert!(t.contains_word("erlang"));
+    }
+
+    #[test]
+    fn fence_info_string_counts_as_mention() {
+        assert!(MentionText::new("```erlang\nx\n```").contains_word("erlang"));
+    }
+
+    #[test]
+    fn plus_and_hash_are_word_chars_dash_slash_dot_are_not() {
+        let t = MentionText::new("C++ and C# with tokio-rs, Erlang/OTP, serde.json");
+        assert!(t.contains_word("c++"));
+        assert!(t.contains_word("c#"));
+        assert!(!t.contains_word("c"));
+        assert!(t.contains_word("tokio"));
+        assert!(t.contains_word("otp"));
+        assert!(t.contains_word("erlang/otp")); // multi-token phrase
+        assert!(t.contains_word("serde"));
+    }
+
+    #[test]
+    fn unicode_and_empty() {
+        let t = MentionText::new("Über Zürich");
+        assert!(t.contains_word("zürich"));
+        assert!(!t.contains_word("  "));
+    }
+}

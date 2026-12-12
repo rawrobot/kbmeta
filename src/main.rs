@@ -3,6 +3,7 @@ mod cmd;
 mod digest;
 mod dump;
 mod llama;
+mod mention;
 mod pipeline;
 mod stage;
 #[cfg(test)]
