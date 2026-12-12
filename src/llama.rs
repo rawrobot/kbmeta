@@ -11,6 +11,11 @@ use std::time::Duration;
 /// large HTML documents; the first part is enough to see what went wrong.
 const ERROR_BODY_PREVIEW_CHARS: usize = 500;
 
+/// How long to wait for the TCP connection itself. Kept short and separate
+/// from the response timeout: a server that isn't running (or a wrong port)
+/// should fail in seconds, not after the long generation timeout.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// One llama-server endpoint: connection settings plus a reusable HTTP client.
 ///
 /// Build it once per batch. The inner `reqwest` client keeps a connection
@@ -25,19 +30,29 @@ pub struct LlamaServer {
     /// Value sent in the `model` field. llama-server serves a single model and
     /// largely ignores it, but OpenAI-compatible proxies route on it.
     model: String,
+    /// Response timeout the client was built with (`None` = unlimited). Kept
+    /// only to make the timeout error message precise.
+    timeout: Option<Duration>,
 }
 
 impl LlamaServer {
     /// `endpoint` is the server base URL (`http://host:port`), with or
-    /// without a trailing slash. `timeout` covers the whole request, including
-    /// generation, so it must be generous for large documents on slow hardware.
+    /// without a trailing slash.
+    ///
+    /// `timeout` limits the whole request, **including generation**: a slow
+    /// CPU-only machine can need many minutes for one document, and llama-server
+    /// sends nothing until the full JSON is generated. `None` disables the limit
+    /// (an explicit `None` matters: the blocking `reqwest` client otherwise
+    /// applies its own 30 s default). Connecting is always limited separately
+    /// by [`CONNECT_TIMEOUT`].
     pub fn new(
         endpoint: &str,
         api_key: Option<String>,
         model: impl Into<String>,
-        timeout: Duration,
+        timeout: Option<Duration>,
     ) -> Result<Self> {
         let client = Client::builder()
+            .connect_timeout(CONNECT_TIMEOUT)
             .timeout(timeout)
             .build()
             .context("Failed to build HTTP client")?;
@@ -46,6 +61,7 @@ impl LlamaServer {
             url: format!("{}/v1/chat/completions", endpoint.trim_end_matches('/')),
             api_key: api_key.filter(|k| !k.is_empty()),
             model: model.into(),
+            timeout,
         })
     }
 
@@ -76,9 +92,7 @@ impl LlamaServer {
             req = req.bearer_auth(key);
         }
 
-        let resp = req
-            .send()
-            .with_context(|| format!("Failed to reach llama-server at {}", self.url))?;
+        let resp = req.send().map_err(|e| self.transport_error(e))?;
 
         // Read the body as plain text, NOT `resp.json()`. Error responses from
         // llama-server or a reverse proxy (404 wrong path, 502 model still
@@ -86,10 +100,32 @@ impl LlamaServer {
         // as JSON first would fail with "Invalid JSON response" and hide the
         // HTTP status, which is the one detail the user needs.
         let status = resp.status();
-        let text = resp
-            .text()
-            .context("Failed to read llama-server response body")?;
+        // The timeout also covers reading the body, so map errors the same way.
+        let text = resp.text().map_err(|e| self.transport_error(e))?;
         Self::parse_response(status, &text)
+    }
+
+    /// Turn a `reqwest` transport error into a message that says what to do.
+    ///
+    /// A response timeout gets its own wording that names the limit and the
+    /// knob to raise it. The generic "operation timed out" doesn't tell
+    /// the user whether the server is down or just slow. Note that llama-server
+    /// keeps generating after we give up, so a too-short timeout also wastes
+    /// server time.
+    fn transport_error(&self, e: reqwest::Error) -> anyhow::Error {
+        if e.is_timeout() && !e.is_connect() {
+            let limit = self
+                .timeout
+                .map(|t| format!("{} s", t.as_secs()))
+                .unwrap_or_else(|| "the time limit".into());
+            anyhow::Error::new(e).context(format!(
+                "llama-server at {} did not answer within {} \
+                 (raise it with --timeout <seconds> or LLAMA_TIMEOUT, 0 = no limit)",
+                self.url, limit
+            ))
+        } else {
+            anyhow::Error::new(e).context(format!("Failed to reach llama-server at {}", self.url))
+        }
     }
 
     /// Build the chat-completions request body: exactly what
@@ -158,7 +194,7 @@ mod tests {
             endpoint,
             key.map(str::to_string),
             "test-model",
-            Duration::from_secs(1),
+            Some(Duration::from_secs(1)),
         )
         .unwrap()
     }
@@ -179,6 +215,33 @@ mod tests {
     fn empty_api_key_is_treated_as_none() {
         assert!(server("http://h", Some("")).api_key.is_none());
         assert_eq!(server("http://h", Some("k")).api_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn response_timeout_error_names_limit_and_flag() {
+        // A listener that completes the TCP handshake (kernel backlog) but
+        // never answers: exactly a server busy generating.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let s = server(&endpoint, None);
+
+        let err = s
+            .generate_metadata("sys", "doc", &serde_json::json!({}))
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("did not answer within 1 s"), "{msg}");
+        assert!(msg.contains("--timeout"), "{msg}");
+        drop(listener);
+    }
+
+    #[test]
+    fn refused_connection_is_reported_as_unreachable_not_timeout() {
+        let err = server("http://127.0.0.1:9", None)
+            .generate_metadata("sys", "doc", &serde_json::json!({}))
+            .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("Failed to reach llama-server"), "{msg}");
+        assert!(!msg.contains("did not answer"), "{msg}");
     }
 
     #[test]

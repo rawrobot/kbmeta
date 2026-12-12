@@ -13,9 +13,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// Whole-request timeout for one llama-server call, generation included.
-const LLAMA_TIMEOUT: Duration = Duration::from_secs(120);
-
 #[derive(Args)]
 pub struct Run {
     /// Path to a single .md file OR a folder containing .md files
@@ -37,6 +34,11 @@ pub struct Run {
     /// Optional API key if llama-server was started with --api-key
     #[arg(long, env = "LLAMA_API_KEY")]
     api_key: Option<String>,
+
+    /// Max seconds to wait for one LLM answer, generation included; 0 = no limit
+    /// (also reads LLAMA_TIMEOUT)
+    #[arg(long, env = "LLAMA_TIMEOUT", default_value_t = 600)]
+    timeout: u64,
 
     /// Model identifier sent in request payload
     #[arg(short, long, default_value = "local-model")]
@@ -64,6 +66,14 @@ pub struct Run {
 }
 
 impl Run {
+    /// `--timeout` as the client wants it: `0` means no limit.
+    ///
+    /// The 600 s default fits a CPU-only machine on typical notes. Very long
+    /// documents or big models may need more, or `0`.
+    fn response_timeout(&self) -> Option<Duration> {
+        (self.timeout > 0).then(|| Duration::from_secs(self.timeout))
+    }
+
     /// Set up everything once, then process the files one by one. A failure
     /// on one file is reported and counted, and the batch goes on. Only
     /// setup errors (missing prompt/schema, unwritable stage...) abort the
@@ -72,7 +82,8 @@ impl Run {
         let base_prompt = fs::read_to_string(&self.prompt)
             .with_context(|| format!("Failed to read {:?}", self.prompt))?;
         let schema = vocab.load_llm_schema(&self.schema)?;
-        let llama = LlamaServer::new(&self.endpoint, self.api_key, self.model, LLAMA_TIMEOUT)?;
+        let timeout = self.response_timeout();
+        let llama = LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?;
         let stage = Stage::open(&self.stage_dir, &self.new_terms_queue)?;
         let archive = self
             .archive_dir
@@ -185,6 +196,33 @@ mod tests {
             failed,
             archive_warnings,
         }
+    }
+
+    fn parse_run(extra: &[&str]) -> Run {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            run: Run,
+        }
+        let args = [&["test", "--input", "raw"][..], extra].concat();
+        Wrapper::try_parse_from(args).unwrap().run
+    }
+
+    #[test]
+    fn timeout_flag_default_custom_and_unlimited() {
+        // Default assumes LLAMA_TIMEOUT is not set in the test environment.
+        if std::env::var_os("LLAMA_TIMEOUT").is_none() {
+            assert_eq!(
+                parse_run(&[]).response_timeout(),
+                Some(Duration::from_secs(600))
+            );
+        }
+        assert_eq!(
+            parse_run(&["--timeout", "1800"]).response_timeout(),
+            Some(Duration::from_secs(1800))
+        );
+        assert_eq!(parse_run(&["--timeout", "0"]).response_timeout(), None);
     }
 
     #[test]

@@ -181,8 +181,13 @@ mod tests {
     fn offline_pipeline(tmp: &TempDir, force: bool) -> Pipeline {
         let dir = tmp.path().join("stage");
         let stage = Stage::open(&dir, &dir.join("q.jsonl")).unwrap();
-        let llama =
-            LlamaServer::new("http://127.0.0.1:9", None, "m", Duration::from_secs(2)).unwrap();
+        let llama = LlamaServer::new(
+            "http://127.0.0.1:9",
+            None,
+            "m",
+            Some(Duration::from_secs(2)),
+        )
+        .unwrap();
         Pipeline::new(
             VocabFile::default(),
             "prompt".into(),

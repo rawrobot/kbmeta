@@ -124,7 +124,7 @@ mod tests {
             "http://127.0.0.1:9",
             Some("secret-key".into()),
             "test-model",
-            Duration::from_secs(1),
+            Some(Duration::from_secs(1)),
         )
         .unwrap()
     }
