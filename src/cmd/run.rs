@@ -71,6 +71,12 @@ pub struct Run {
     #[arg(long, default_value_t = 8000)]
     max_chars: usize,
 
+    /// Also send the vocabulary as a spelling hint in the system prompt. Off by
+    /// default: small models tend to copy its lists instead of describing the
+    /// document; spellings are mapped to the vocabulary in code either way
+    #[arg(long)]
+    vocab_hint: bool,
+
     /// Switch off thinking of hybrid reasoning models like Qwen3 (much faster);
     /// sends enable_thinking=false in both mistral.rs and llama.cpp spelling
     #[arg(long)]
@@ -116,7 +122,8 @@ impl Run {
         }
 
         let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force)
-            .with_digest(Digest::new(self.max_chars));
+            .with_digest(Digest::new(self.max_chars))
+            .with_vocab_hint(self.vocab_hint);
         if self.dump_requests {
             // Dumps go next to the staged notes. `Stage::open` ignores them
             // (no `source_hash`), and `collect_markdown` never reads the

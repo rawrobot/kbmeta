@@ -6,7 +6,7 @@
 //! batch does not produce `foo_2.md`, `foo_3.md`... duplicates.
 
 use crate::mention::MentionText;
-use crate::vocab::{CandidateStyle, CompiledVocab};
+use crate::vocab::{CandidateStyle, CompiledVocab, Guard};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -229,9 +229,10 @@ impl Stage {
         // (note's `candidates:` + review queue). Old replies may still carry
         // a `new_terms` block: its terms simply join the lists.
         //
-        // Languages and technologies must be mentioned in the document
-        // (whole word, URLs ignored); that drops invented values. Tags and
-        // topics are abstract and not checked. See `VocabIndex::classify`.
+        // Technologies must be mentioned in the document (whole word, URLs
+        // ignored); languages must be mentioned if known, and have a code
+        // block if unknown. That drops invented values. Tags and topics are
+        // abstract and not checked. See `Guard`.
         let mentions = MentionText::new(original_md);
         let joined = |main: &[String], legacy: &[String]| -> Vec<String> {
             main.iter().chain(legacy).cloned().collect()
@@ -241,28 +242,28 @@ impl Stage {
             5,
             MAX_CANDIDATES,
             CandidateStyle::Kebab,
-            None,
+            Guard::Off,
         );
         let topics = vocab.topics.classify(
             &joined(&parsed.topics, &parsed.new_terms.topics),
             3,
             MAX_CANDIDATES,
             CandidateStyle::Kebab,
-            None,
+            Guard::Off,
         );
         let technologies = vocab.technologies.classify(
             &joined(&parsed.technologies, &parsed.new_terms.technologies),
             6,
             MAX_CANDIDATES,
             CandidateStyle::AsIs,
-            Some(&mentions),
+            Guard::Mentioned(&mentions),
         );
         let languages = vocab.languages.classify(
             &parsed.languages,
             3,
             MAX_CANDIDATES,
             CandidateStyle::Lower,
-            Some(&mentions),
+            Guard::CodeLanguage(&mentions),
         );
         let candidates = Candidates {
             tags: tags.candidates,

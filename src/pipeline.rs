@@ -41,6 +41,11 @@ pub struct Pipeline {
     /// Shortens long documents before the LLM sees them (`run --max-chars`).
     /// Defaults to no limit.
     digest: Digest,
+    /// Append the vocab block to the system prompt (`run --vocab-hint`).
+    /// Off by default: small models copy its lists instead of describing the
+    /// document, and `VocabIndex::classify` maps spellings to canonical names
+    /// anyway. Bigger models may still benefit from it.
+    vocab_hint: bool,
 }
 
 impl Pipeline {
@@ -63,6 +68,7 @@ impl Pipeline {
             force,
             dump: None,
             digest: Digest::unlimited(),
+            vocab_hint: false,
         }
     }
 
@@ -70,6 +76,12 @@ impl Pipeline {
     /// doesn't add yet another `new` parameter).
     pub fn with_request_dump(mut self, dump: RequestDump) -> Self {
         self.dump = Some(dump);
+        self
+    }
+
+    /// Send the vocabulary block as a spelling hint (see the field doc).
+    pub fn with_vocab_hint(mut self, on: bool) -> Self {
+        self.vocab_hint = on;
         self
     }
 
@@ -94,13 +106,18 @@ impl Pipeline {
             return Ok(Outcome::AlreadyStaged(existing.to_path_buf()));
         }
 
-        // The vocab block is per document: technologies/tags are filtered to
-        // those the document mentions (see `VocabFile::compact_prompt`).
-        let system_prompt = format!(
-            "{}\n\n{}",
-            self.base_prompt.trim(),
-            self.vocab.compact_prompt(&md)
-        );
+        // The vocab block (only with --vocab-hint) is per document:
+        // technologies/tags are filtered to those the document mentions (see
+        // `VocabFile::compact_prompt`).
+        let system_prompt = if self.vocab_hint {
+            format!(
+                "{}\n\n{}",
+                self.base_prompt.trim(),
+                self.vocab.compact_prompt(&md)
+            )
+        } else {
+            self.base_prompt.trim().to_string()
+        };
 
         // What the LLM gets: the full document, or a digest of a long one.
         // Everything else (vocab filter above, duplicate check, staged body)
@@ -331,6 +348,32 @@ mod tests {
         assert!(sent.contains("[document shortened for metadata"), "{sent}");
         assert!(sent.contains("## Late heading"), "outline kept: {sent}");
         assert!(!sent.contains(tail), "body after the head is not sent");
+    }
+
+    /// Text of the single request dump written for `doc` by `pipeline`.
+    fn dumped_request(tmp: &TempDir, pipeline: Pipeline, doc: &str) -> String {
+        let src = tmp.write("raw/doc.md", doc);
+        let dump = RequestDump::new(&tmp.path().join("stage"));
+        let _ = pipeline.with_request_dump(dump).process(&src);
+        let name = &dumps_in(tmp)[0];
+        fs::read_to_string(tmp.path().join("stage").join(name)).unwrap()
+    }
+
+    #[test]
+    fn vocab_block_is_not_sent_by_default() {
+        // Small models copy the vocab lists verbatim instead of describing
+        // the document; the code maps spellings itself, so no hint is needed.
+        let tmp = TempDir::new("nohint");
+        let sent = dumped_request(&tmp, offline_pipeline(&tmp, false), "# Doc\n");
+        assert!(!sent.contains("VOCABULARY"), "{sent}");
+    }
+
+    #[test]
+    fn vocab_block_is_sent_with_vocab_hint() {
+        let tmp = TempDir::new("hint");
+        let pipeline = offline_pipeline(&tmp, false).with_vocab_hint(true);
+        let sent = dumped_request(&tmp, pipeline, "# Doc\n");
+        assert!(sent.contains("VOCABULARY"), "{sent}");
     }
 
     #[test]

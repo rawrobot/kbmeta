@@ -36,18 +36,38 @@
 //! erlang): backticks are not word characters. That is what we want, since a
 //! code block in a language is strong evidence the document uses it.
 
+use std::collections::HashSet;
+
 /// A document prepared for repeated whole-word lookups: lowercased once,
 /// URLs removed once. Build one per document and query it many times.
 #[derive(Debug, Clone)]
 pub struct MentionText {
     lower: String,
+    /// Lowercased languages named in code fence info strings
+    /// (```` ```rust ```` -> `rust`). See [`MentionText::has_code_block`].
+    code_languages: HashSet<String>,
 }
 
 impl MentionText {
     pub fn new(document: &str) -> Self {
+        let lower = document.to_lowercase();
         Self {
-            lower: strip_bare_domains(&strip_urls(&document.to_lowercase())),
+            code_languages: fence_languages(&lower),
+            lower: strip_bare_domains(&strip_urls(&lower)),
         }
+    }
+
+    /// True if the document has a fenced code block whose info string names
+    /// `language` (case-insensitive): ```` ```rust ````, ```` ```rust,ignore ````,
+    /// ```` ~~~ {.haskell} ````.
+    ///
+    /// Stronger evidence than a mention: an article can talk about Tokio or
+    /// gRPC without either being a language, but a code block marked
+    /// `erlang` means Erlang code is shown. Used to accept *unknown*
+    /// languages (see `Guard::CodeLanguage`).
+    pub fn has_code_block(&self, language: &str) -> bool {
+        self.code_languages
+            .contains(language.trim().to_lowercase().as_str())
     }
 
     /// True if `term` (trimmed, case-insensitive) occurs as a whole word or
@@ -104,6 +124,51 @@ fn looks_like_bare_link(token: &str) -> bool {
 
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '+' || c == '#'
+}
+
+/// Collect the languages of all fenced code blocks.
+///
+/// Fences follow CommonMark closely enough for this purpose: an opening
+/// line starts (after indentation) with 3+ backticks or tildes, and the
+/// first word of the rest is the language (`{`, `.` and anything after `,`
+/// or whitespace are dropped). The block ends at a line of the same
+/// character, at least as long, with nothing else on it. Lines inside a block
+/// are never read as fences, so an inner ```` ```md ```` example in a
+/// ```` ```` ```` block is not collected, and neither is inline
+/// ```` ```code``` ```` in the middle of a line.
+fn fence_languages(lower: &str) -> HashSet<String> {
+    let mut found = HashSet::new();
+    let mut open: Option<(char, usize)> = None;
+    for line in lower.lines() {
+        let trimmed = line.trim();
+        let Some(ch) = trimmed.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            continue;
+        };
+        let run = trimmed.chars().take_while(|c| *c == ch).count();
+        if run < 3 {
+            continue;
+        }
+        let rest = &trimmed[run..];
+        match open {
+            None => {
+                let info = rest.trim().trim_start_matches(['{', '.']);
+                let lang: String = info
+                    .chars()
+                    .take_while(|c| !c.is_whitespace() && !matches!(c, ',' | '}' | '`'))
+                    .collect();
+                if !lang.is_empty() {
+                    found.insert(lang);
+                }
+                open = Some((ch, run));
+            }
+            Some((open_ch, open_run)) => {
+                if ch == open_ch && run >= open_run && rest.trim().is_empty() {
+                    open = None;
+                }
+            }
+        }
+    }
+    found
 }
 
 /// Replace every `http://` / `https://` URL with one space. The space keeps
@@ -164,6 +229,21 @@ mod tests {
         let t = MentionText::new("Use serde.json and Erlang/OTP; e.g. this.");
         assert!(t.contains_word("serde"));
         assert!(t.contains_word("erlang"));
+    }
+
+    #[test]
+    fn code_block_languages_come_from_fence_info_strings() {
+        let t = MentionText::new(
+            "Intro mentions Tokio.\n```Rust,ignore\nfn x() {}\n```\n  ~~~ {.haskell}\nx\n~~~\n```c++\n```\ninline ```fake``` here\n```\nplain\n```\n",
+        );
+        assert!(t.has_code_block("rust"));
+        assert!(t.has_code_block("RUST"));
+        assert!(t.has_code_block("haskell"));
+        assert!(t.has_code_block("c++"));
+        assert!(!t.has_code_block("tokio")); // prose only
+        assert!(!t.has_code_block("fake")); // inline, not a fence line
+        assert!(!t.has_code_block("plain")); // inside a block, not an info string
+        assert!(!t.has_code_block(""));
     }
 
     #[test]

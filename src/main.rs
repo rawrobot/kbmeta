@@ -67,6 +67,7 @@ mod tests {
                 "--force",
                 "--dump-requests",
                 "--no-think",
+                "--vocab-hint",
                 "--max-chars",
                 "4000",
             ],

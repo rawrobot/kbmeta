@@ -281,6 +281,24 @@ impl CandidateStyle {
     }
 }
 
+/// Which evidence from the document a value needs to be kept, in
+/// [`VocabIndex::classify`]. Stops the model from inventing values.
+#[derive(Debug, Clone, Copy)]
+pub enum Guard<'a> {
+    /// No check: for abstract fields (tags, topics), whose names rarely
+    /// appear verbatim in the text.
+    Off,
+    /// Known and unknown values must be mentioned as a whole word
+    /// (technologies).
+    Mentioned(&'a MentionText),
+    /// Languages: a known one must be mentioned (any spelling); an unknown
+    /// one needs a code block in that language (```` ```erlang ````). The
+    /// prompt says "only languages actually used in code", and small models
+    /// still list libraries like `tokio` or `grpc` as languages; those are
+    /// mentioned in the text, but nobody writes a code block marked `tokio`.
+    CodeLanguage(&'a MentionText),
+}
+
 /// Result of [`VocabIndex::classify`] for one field.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Classified {
@@ -333,19 +351,17 @@ impl VocabIndex {
     ///    form is a known spelling (`Actor Model` -> `actor-model`) counts as
     ///    known instead (step 2).
     ///
-    /// With a `guard`, an item is kept only if the document mentions it as
-    /// a whole word: a known term through any of its spellings, an unknown
-    /// term as written. This stops the model from inventing languages and
-    /// technologies (e.g. `sql` and `bash` for an article with only Rust
-    /// code). Pass `None` for abstract fields (tags, topics), whose names
-    /// rarely appear verbatim in the text.
+    /// `guard` says which evidence the document must hold for an item to be
+    /// kept (see [`Guard`]). This stops the model from inventing languages
+    /// and technologies (e.g. `sql` and `bash` for an article with only Rust
+    /// code, or `tokio` as a language).
     pub fn classify(
         &self,
         items: &[String],
         max_known: usize,
         max_candidates: usize,
         style: CandidateStyle,
-        guard: Option<&MentionText>,
+        guard: Guard,
     ) -> Classified {
         let mut out = Classified::default();
         let mut seen_known = HashSet::new();
@@ -367,11 +383,13 @@ impl VocabIndex {
                 hit => hit,
             };
             if is_known {
-                let mentioned = guard.is_none_or(|text| {
-                    self.spellings
+                let mentioned = match guard {
+                    Guard::Off => true,
+                    Guard::Mentioned(text) | Guard::CodeLanguage(text) => self
+                        .spellings
                         .get(&resolved.to_ascii_lowercase())
-                        .is_some_and(|all| all.iter().any(|sp| text.contains_word(sp)))
-                });
+                        .is_some_and(|all| all.iter().any(|sp| text.contains_word(sp))),
+                };
                 if mentioned
                     && out.known.len() < max_known
                     && seen_known.insert(resolved.to_lowercase())
@@ -379,7 +397,11 @@ impl VocabIndex {
                     out.known.push(resolved);
                 }
             } else {
-                let mentioned = guard.is_none_or(|text| text.contains_word(raw));
+                let mentioned = match guard {
+                    Guard::Off => true,
+                    Guard::Mentioned(text) => text.contains_word(raw),
+                    Guard::CodeLanguage(text) => text.has_code_block(raw),
+                };
                 if mentioned
                     && !styled.is_empty()
                     && out.candidates.len() < max_candidates
@@ -689,7 +711,7 @@ mod tests {
             6,
             8,
             CandidateStyle::AsIs,
-            None,
+            Guard::Off,
         );
         assert_eq!(c.known, strings(&["SQLite"]));
         assert!(c.candidates.is_empty());
@@ -719,7 +741,7 @@ mod tests {
             6,
             8,
             CandidateStyle::AsIs,
-            None,
+            Guard::Off,
         );
         assert_eq!(c.known, strings(&["SQLite"]));
         assert_eq!(c.candidates, strings(&["Tokio"]));
@@ -732,7 +754,7 @@ mod tests {
             6,
             8,
             CandidateStyle::AsIs,
-            None,
+            Guard::Off,
         );
         assert!(c.known.is_empty());
         assert_eq!(c.candidates, strings(&["Nix"]));
@@ -745,7 +767,7 @@ mod tests {
             3,
             3,
             CandidateStyle::Kebab,
-            None,
+            Guard::Off,
         );
         assert_eq!(
             c.candidates,
@@ -772,7 +794,7 @@ mod tests {
             3,
             8,
             CandidateStyle::Kebab,
-            None,
+            Guard::Off,
         );
         assert_eq!(c.known, strings(&["actor-model"]));
         assert!(c.candidates.is_empty());
@@ -785,7 +807,7 @@ mod tests {
             6,
             8,
             CandidateStyle::AsIs,
-            None,
+            Guard::Off,
         );
         assert_eq!(c.candidates, strings(&["Tokio"]));
     }
@@ -805,9 +827,29 @@ mod tests {
             3,
             8,
             CandidateStyle::Lower,
-            Some(&doc),
+            Guard::Mentioned(&doc),
         );
         assert_eq!(c.known, strings(&["rust"]));
+        assert_eq!(c.candidates, strings(&["erlang"]));
+    }
+
+    #[test]
+    fn code_guard_needs_code_block_for_unknown_languages_only() {
+        // Real failure: the model listed tokio and grpc as languages; both
+        // are mentioned in the article, but no code block is written in them.
+        let langs = VocabIndex::from_entries(&[entry("rust", &["cargo"])]);
+        let doc =
+            MentionText::new("Run cargo build. Tokio and gRPC, Erlang too.\n```erlang\nok.\n```\n");
+        let c = langs.classify(
+            &strings(&["rust", "tokio", "grpc", "Erlang"]),
+            3,
+            8,
+            CandidateStyle::Lower,
+            Guard::CodeLanguage(&doc),
+        );
+        // Known: a mention is enough (here via the alias `cargo`).
+        assert_eq!(c.known, strings(&["rust"]));
+        // Unknown: only with a code block in that language.
         assert_eq!(c.candidates, strings(&["erlang"]));
     }
 
@@ -819,7 +861,7 @@ mod tests {
             3,
             8,
             CandidateStyle::Lower,
-            Some(&MentionText::new("run cargo build")),
+            Guard::Mentioned(&MentionText::new("run cargo build")),
         );
         assert_eq!(c.known, strings(&["rust"]));
     }
