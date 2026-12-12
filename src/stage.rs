@@ -66,6 +66,19 @@ impl Candidates {
             && self.languages.is_empty()
     }
 
+    /// Remove every candidate the vocabulary knows in any field (see
+    /// [`CompiledVocab::knows`]).
+    fn drop_known(&mut self, vocab: &CompiledVocab) {
+        for field in [
+            &mut self.tags,
+            &mut self.topics,
+            &mut self.technologies,
+            &mut self.languages,
+        ] {
+            field.retain(|term| !vocab.knows(term));
+        }
+    }
+
     /// All four fields, empty ones included, for the fixed-shape queue line.
     fn queue_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -265,12 +278,15 @@ impl Stage {
             CandidateStyle::Lower,
             Guard::CodeLanguage(&mentions),
         );
-        let candidates = Candidates {
+        let mut candidates = Candidates {
             tags: tags.candidates,
             topics: topics.candidates,
             technologies: technologies.candidates,
             languages: languages.candidates,
         };
+        // `classify` checks each field against its own vocab; a term known in
+        // another field is not new either.
+        candidates.drop_known(vocab);
 
         let hash = source_hash(original_md);
         let fm = Frontmatter {
@@ -560,6 +576,28 @@ languages:
         // No paths, no legacy keys.
         assert!(line.get("source_doc").is_none());
         assert!(line.get("new_terms").is_none());
+    }
+
+    #[test]
+    fn term_known_in_another_field_is_never_a_candidate() {
+        // Real run: topic `concurrency` (a known tag), technology `rust` (a
+        // known language), tag `sqlite3` (alias of the technology SQLite).
+        let tmp = TempDir::new("crossfield");
+        let mut stage = open(&tmp);
+        let response = r#"{"type":"Note","title":"T","description":"D",
+            "tags":["sqlite3","Embedded Databases","wal"],
+            "topics":["GitHub","wal"],
+            "technologies":["Rust","Tokio"],
+            "languages":[],"filename":"cross"}"#;
+        let doc = "Rust with Tokio and sqlite3 on GitHub.";
+
+        let out = stage.ingest(response, doc, &vocab()).unwrap();
+
+        let fm = frontmatter(&out);
+        let cand = &fm["candidates"];
+        assert_eq!(yaml_list(&cand["tags"]), ["wal"]);
+        assert_eq!(yaml_list(&cand["topics"]), ["wal"]);
+        assert_eq!(yaml_list(&cand["technologies"]), ["Tokio"]);
     }
 
     #[test]

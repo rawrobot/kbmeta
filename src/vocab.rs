@@ -402,6 +402,14 @@ impl VocabIndex {
                     Guard::Mentioned(text) => text.contains_word(raw),
                     Guard::CodeLanguage(text) => text.has_code_block(raw),
                 };
+                // Technologies: prefer the document's own spelling
+                // (`Tokio`, `gRPC`) over the model's (`tokio`, `GRPC`).
+                let styled = match guard {
+                    Guard::Mentioned(text) if style == CandidateStyle::AsIs => {
+                        text.spelling(raw).unwrap_or(styled)
+                    }
+                    _ => styled,
+                };
                 if mentioned
                     && !styled.is_empty()
                     && out.candidates.len() < max_candidates
@@ -412,6 +420,16 @@ impl VocabIndex {
             }
         }
         out
+    }
+
+    /// True if `term` is a known spelling here: as given, with a
+    /// `(…)` suffix removed (see [`VocabIndex::resolve`]), or in kebab form
+    /// (`Embedded Databases` -> `embedded-databases`).
+    pub fn knows(&self, term: &str) -> bool {
+        self.resolve(term).1
+            || self
+                .lookup
+                .contains_key(&CandidateStyle::Kebab.apply(term).to_ascii_lowercase())
     }
 
     /// Map `raw` to its canonical name. The `bool` is true if it was found in
@@ -456,6 +474,22 @@ pub struct CompiledVocab {
 }
 
 impl CompiledVocab {
+    /// True if `term` is known in **any** field. A term the vocabulary
+    /// already has, even in another field, is not a candidate: the model
+    /// often files the same concept under a different field (topic
+    /// `concurrency` for a known tag, technology `rust` for a known
+    /// language), and the review should not see it as new.
+    pub fn knows(&self, term: &str) -> bool {
+        [
+            &self.languages,
+            &self.topics,
+            &self.technologies,
+            &self.tags,
+        ]
+        .iter()
+        .any(|index| index.knows(term))
+    }
+
     pub fn new(v: &VocabFile) -> Self {
         Self {
             languages: VocabIndex::from_entries(&v.languages),
@@ -851,6 +885,20 @@ mod tests {
         assert_eq!(c.known, strings(&["rust"]));
         // Unknown: only with a code block in that language.
         assert_eq!(c.candidates, strings(&["erlang"]));
+    }
+
+    #[test]
+    fn technology_candidates_take_the_document_spelling() {
+        // The model writes `tokio`; the article writes `Tokio`.
+        let doc = MentionText::new("We build on Tokio and gRPC.");
+        let c = VocabIndex::default().classify(
+            &strings(&["tokio", "GRPC", "Tokio"]),
+            6,
+            8,
+            CandidateStyle::AsIs,
+            Guard::Mentioned(&doc),
+        );
+        assert_eq!(c.candidates, strings(&["Tokio", "gRPC"]));
     }
 
     #[test]

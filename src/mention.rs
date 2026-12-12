@@ -42,6 +42,9 @@ use std::collections::HashSet;
 /// URLs removed once. Build one per document and query it many times.
 #[derive(Debug, Clone)]
 pub struct MentionText {
+    /// The document with links removed, original case: for [`MentionText::spelling`].
+    clean: String,
+    /// `clean`, lowercased: for whole-word lookups.
     lower: String,
     /// Lowercased languages named in code fence info strings
     /// (```` ```rust ```` -> `rust`). See [`MentionText::has_code_block`].
@@ -50,11 +53,57 @@ pub struct MentionText {
 
 impl MentionText {
     pub fn new(document: &str) -> Self {
-        let lower = document.to_lowercase();
+        let clean = strip_bare_domains(&strip_urls(document));
         Self {
-            code_languages: fence_languages(&lower),
-            lower: strip_bare_domains(&strip_urls(&lower)),
+            code_languages: fence_languages(&document.to_lowercase()),
+            lower: clean.to_lowercase(),
+            clean,
         }
+    }
+
+    /// How the document itself spells `term`: the most frequent
+    /// whole-word occurrence, compared ignoring ASCII case (ties: the first
+    /// one seen). `None` if the term does not occur. Links are ignored, so
+    /// `github.com/tokio-rs/tokio` does not vote for `tokio`.
+    ///
+    /// Used for technology candidates: the model often lowercases names
+    /// (`tokio`, `grpc`), while the document uses the official casing
+    /// (`Tokio`, `gRPC`), which is what the review should see. Only ASCII
+    /// case differences are matched; a non-ASCII term found only in another
+    /// case gives `None`, and the caller keeps the model's spelling.
+    pub fn spelling(&self, term: &str) -> Option<String> {
+        let term = term.trim();
+        if term.is_empty() {
+            return None;
+        }
+        let text = &self.clean;
+        let mut counts: Vec<(&str, usize)> = Vec::new();
+        for (start, _) in text.char_indices() {
+            let end = start + term.len();
+            if end > text.len() || !text.is_char_boundary(end) {
+                continue;
+            }
+            let found = &text[start..end];
+            if !found.eq_ignore_ascii_case(term) {
+                continue;
+            }
+            let before = text[..start].chars().next_back();
+            let after = text[end..].chars().next();
+            if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
+                continue;
+            }
+            match counts.iter_mut().find(|(s, _)| *s == found) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((found, 1)),
+            }
+        }
+        // `max_by_key` returns the last maximum; reverse so ties go to the
+        // first spelling seen.
+        counts
+            .iter()
+            .rev()
+            .max_by_key(|(_, n)| *n)
+            .map(|(s, _)| s.to_string())
     }
 
     /// True if the document has a fenced code block whose info string names
@@ -176,12 +225,16 @@ fn fence_languages(lower: &str) -> HashSet<String> {
 fn strip_urls(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(pos) = rest
-        .find("http://")
-        .into_iter()
-        .chain(rest.find("https://"))
-        .min()
-    {
+    // Search an ASCII-lowercased copy: same byte offsets as `rest`, and the
+    // text may be in its original case (`HTTPS://`).
+    while let Some(pos) = {
+        let lower = rest.to_ascii_lowercase();
+        lower
+            .find("http://")
+            .into_iter()
+            .chain(lower.find("https://"))
+            .min()
+    } {
         out.push_str(&rest[..pos]);
         out.push(' ');
         let url = &rest[pos..];
@@ -244,6 +297,18 @@ mod tests {
         assert!(!t.has_code_block("fake")); // inline, not a fence line
         assert!(!t.has_code_block("plain")); // inside a block, not an info string
         assert!(!t.has_code_block(""));
+    }
+
+    #[test]
+    fn spelling_is_the_most_frequent_document_form() {
+        let t = MentionText::new(
+            "See https://github.com/tokio-rs/tokio and github.com/tokio-rs/x. \
+             We use Tokio. tokio is fast. Tokio again. TokioX is different.",
+        );
+        assert_eq!(t.spelling("tokio").as_deref(), Some("Tokio"));
+        assert_eq!(t.spelling("TOKIO").as_deref(), Some("Tokio"));
+        assert_eq!(t.spelling("kafka"), None);
+        assert_eq!(t.spelling(" "), None);
     }
 
     #[test]
