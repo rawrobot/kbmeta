@@ -64,6 +64,7 @@ mod tests {
                 "done",
                 "--force",
                 "--dump-requests",
+                "--no-think",
             ],
             &["okf-meta", "-v", "v.yaml", "audit", "-k", "kb", "-m", "5"],
         ] {

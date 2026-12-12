@@ -33,6 +33,9 @@ pub struct LlamaServer {
     /// Response timeout the client was built with (`None` = unlimited). Kept
     /// only to make the timeout error message precise.
     timeout: Option<Duration>,
+    /// Ask hybrid reasoning models (Qwen3...) to skip their thinking phase.
+    /// See [`LlamaServer::with_no_think`].
+    no_think: bool,
 }
 
 impl LlamaServer {
@@ -62,7 +65,27 @@ impl LlamaServer {
             api_key: api_key.filter(|k| !k.is_empty()),
             model: model.into(),
             timeout,
+            no_think: false,
         })
+    }
+
+    /// Switch off the "thinking" phase of hybrid reasoning models.
+    ///
+    /// Models like Qwen3 write hidden `<think>...</think>` reasoning before
+    /// answering by default. For metadata extraction it adds nothing but
+    /// tokens: measured on mistral.rs + Qwen3-4B, a trivial reply went from 91
+    /// to 21 tokens (7.9 s -> 1.7 s). Two request fields are sent, because
+    /// servers disagree on the spelling:
+    ///
+    /// * `enable_thinking: false`, top-level (mistral.rs);
+    /// * `chat_template_kwargs.enable_thinking: false` (llama.cpp, vLLM; passed
+    ///   into the model's chat template).
+    ///
+    /// Off by default: models without a thinking mode don't need it, and a
+    /// strict server could reject fields it doesn't know.
+    pub fn with_no_think(mut self, no_think: bool) -> Self {
+        self.no_think = no_think;
+        self
     }
 
     /// Full completions URL this client posts to.
@@ -136,7 +159,7 @@ impl LlamaServer {
     /// * `response_format.json_schema` with `strict: true` makes llama-server
     ///   constrain sampling to the schema.
     pub fn request_payload(&self, system_prompt: &str, document: &str, schema: &Value) -> Value {
-        serde_json::json!({
+        let mut payload = serde_json::json!({
             "model": self.model,
             "temperature": 0.0,
             "messages": [
@@ -151,7 +174,12 @@ impl LlamaServer {
                     "schema": schema
                 }
             }
-        })
+        });
+        if self.no_think {
+            payload["enable_thinking"] = Value::Bool(false);
+            payload["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
+        }
+        payload
     }
 
     /// Turn a raw HTTP response into the assistant's message text.
@@ -242,6 +270,23 @@ mod tests {
         let msg = format!("{err:#}");
         assert!(msg.contains("Failed to reach llama-server"), "{msg}");
         assert!(!msg.contains("did not answer"), "{msg}");
+    }
+
+    #[test]
+    fn no_think_adds_both_server_spellings_only_when_enabled() {
+        let schema = serde_json::json!({});
+        let plain = server("http://h", None).request_payload("S", "D", &schema);
+        assert!(plain.get("enable_thinking").is_none(), "{plain}");
+        assert!(plain.get("chat_template_kwargs").is_none(), "{plain}");
+
+        let p = server("http://h", None)
+            .with_no_think(true)
+            .request_payload("S", "D", &schema);
+        assert_eq!(p["enable_thinking"], false);
+        assert_eq!(p["chat_template_kwargs"]["enable_thinking"], false);
+        // The rest of the request is unchanged.
+        assert_eq!(p["messages"], plain["messages"]);
+        assert_eq!(p["response_format"], plain["response_format"]);
     }
 
     #[test]

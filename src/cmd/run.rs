@@ -63,6 +63,11 @@ pub struct Run {
     /// Debug: write each full LLM request to <stage-dir>/reqYYMMDD_HHMMSS.md
     #[arg(long)]
     dump_requests: bool,
+
+    /// Switch off thinking of hybrid reasoning models like Qwen3 (much faster);
+    /// sends enable_thinking=false in both mistral.rs and llama.cpp spelling
+    #[arg(long)]
+    no_think: bool,
 }
 
 impl Run {
@@ -83,7 +88,8 @@ impl Run {
             .with_context(|| format!("Failed to read {:?}", self.prompt))?;
         let schema = vocab.load_llm_schema(&self.schema)?;
         let timeout = self.response_timeout();
-        let llama = LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?;
+        let llama = LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?
+            .with_no_think(self.no_think);
         let stage = Stage::open(&self.stage_dir, &self.new_terms_queue)?;
         let archive = self
             .archive_dir
