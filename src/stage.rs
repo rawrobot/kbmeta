@@ -222,7 +222,7 @@ impl Stage {
         };
 
         fs::create_dir_all(&self.dir)?;
-        let out_path = self.unique_path(&sanitize_filename(&parsed.filename));
+        let out_path = unique_md_path(&self.dir, &sanitize_filename(&parsed.filename));
         fs::write(
             &out_path,
             format!("---\n{}---\n\n{}", serde_yaml::to_string(&fm)?, body),
@@ -241,17 +241,6 @@ impl Stage {
 
         self.staged.insert(hash, out_path.clone());
         Ok(out_path)
-    }
-
-    /// `<stem>.md`, or `<stem>_2.md`, `<stem>_3.md`... if taken.
-    fn unique_path(&self, stem: &str) -> PathBuf {
-        let mut candidate = self.dir.join(format!("{}.md", stem));
-        let mut counter = 2usize;
-        while candidate.exists() {
-            candidate = self.dir.join(format!("{}_{}.md", stem, counter));
-            counter += 1;
-        }
-        candidate
     }
 
     /// Append one JSON line to the new-terms queue (JSONL: one object per
@@ -278,6 +267,21 @@ impl Stage {
         writeln!(f, "{}", line)?;
         Ok(())
     }
+}
+
+/// `<dir>/<stem>.md`, or `<stem>_2.md`, `<stem>_3.md`... if taken.
+///
+/// Never overwrites: used for staged notes and for request dumps, which can
+/// share a name (two notes with the same proposed filename, two requests in
+/// the same second).
+pub fn unique_md_path(dir: &Path, stem: &str) -> PathBuf {
+    let mut candidate = dir.join(format!("{}.md", stem));
+    let mut counter = 2usize;
+    while candidate.exists() {
+        candidate = dir.join(format!("{}_{}.md", stem, counter));
+        counter += 1;
+    }
+    candidate
 }
 
 /// Stable fingerprint of a source document: `fnv1a64:<16 hex digits>`.

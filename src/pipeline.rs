@@ -4,6 +4,7 @@
 //! (vocab, prompt, schema, LLM client, stage) and processes one Markdown file
 //! per [`Pipeline::process`] call. [`collect_markdown`] picks the input files.
 
+use crate::dump::RequestDump;
 use crate::llama::LlamaServer;
 use crate::stage::Stage;
 use crate::vocab::{CompiledVocab, VocabFile};
@@ -33,6 +34,8 @@ pub struct Pipeline {
     stage: Stage,
     /// Re-process sources that are already staged.
     force: bool,
+    /// Write every LLM request to a debug file (`run --dump-requests`).
+    dump: Option<RequestDump>,
 }
 
 impl Pipeline {
@@ -53,7 +56,15 @@ impl Pipeline {
             llama,
             stage,
             force,
+            dump: None,
         }
+    }
+
+    /// Enable request dumps (builder style, so the optional debug feature
+    /// doesn't add yet another `new` parameter).
+    pub fn with_request_dump(mut self, dump: RequestDump) -> Self {
+        self.dump = Some(dump);
+        self
     }
 
     /// Process one Markdown file: duplicate check, LLM call, staging.
@@ -77,6 +88,17 @@ impl Pipeline {
             self.base_prompt.trim(),
             self.vocab.compact_prompt(&md)
         );
+
+        // Dump before the call, so the request is on disk even if the call
+        // fails. A dump error is only a warning: debug output must never
+        // cost the user a processed file.
+        if let Some(dump) = &self.dump {
+            match dump.write(path, &self.llama, &system_prompt, &md, &self.schema) {
+                Ok(p) => println!("[REQ]  {} -> {}", path.display(), p.display()),
+                Err(e) => eprintln!("[WARN] request dump failed for {}: {:#}", path.display(), e),
+            }
+        }
+
         let raw_json = self
             .llama
             .generate_metadata(&system_prompt, &md, &self.schema)?;
@@ -204,6 +226,56 @@ mod tests {
             format!("{err:#}").contains("Failed to reach llama-server"),
             "{err:#}"
         );
+    }
+
+    fn dumps_in(tmp: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(tmp.path().join("stage"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("req"))
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn request_is_dumped_even_when_llm_call_fails() {
+        let tmp = TempDir::new("dump-fail");
+        let src = tmp.write("raw/doc.md", "# Doc\n");
+        let dump = RequestDump::new(&tmp.path().join("stage"));
+
+        let err = offline_pipeline(&tmp, false)
+            .with_request_dump(dump)
+            .process(&src)
+            .unwrap_err();
+
+        assert!(format!("{err:#}").contains("Failed to reach llama-server"));
+        assert_eq!(dumps_in(&tmp).len(), 1, "{:?}", dumps_in(&tmp));
+    }
+
+    #[test]
+    fn skipped_source_makes_no_request_and_no_dump() {
+        let tmp = TempDir::new("dump-skip");
+        let src = tmp.write("raw/doc.md", "# Same\n");
+        stage_existing(&tmp, "# Same\n");
+        let dump = RequestDump::new(&tmp.path().join("stage"));
+
+        let outcome = offline_pipeline(&tmp, false)
+            .with_request_dump(dump)
+            .process(&src)
+            .unwrap();
+
+        assert!(matches!(outcome, Outcome::AlreadyStaged(_)));
+        assert!(dumps_in(&tmp).is_empty());
+    }
+
+    #[test]
+    fn no_dump_without_opt_in() {
+        let tmp = TempDir::new("dump-off");
+        let src = tmp.write("raw/doc.md", "# Doc\n");
+        let _ = offline_pipeline(&tmp, false).process(&src);
+        assert!(dumps_in(&tmp).is_empty());
     }
 
     #[test]

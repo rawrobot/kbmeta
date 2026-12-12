@@ -2,6 +2,7 @@
 //! stage the result, optionally archive the source.
 
 use crate::archive::Archive;
+use crate::dump::RequestDump;
 use crate::llama::LlamaServer;
 use crate::pipeline::{self, Outcome, Pipeline};
 use crate::stage::Stage;
@@ -56,6 +57,10 @@ pub struct Run {
     /// Re-process files whose exact content is already staged
     #[arg(long)]
     force: bool,
+
+    /// Debug: write each full LLM request to <stage-dir>/reqYYMMDD_HHMMSS.md
+    #[arg(long)]
+    dump_requests: bool,
 }
 
 impl Run {
@@ -87,6 +92,12 @@ impl Run {
         }
 
         let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force);
+        if self.dump_requests {
+            // Dumps go next to the staged notes. `Stage::open` ignores them
+            // (no `source_hash`), and `collect_markdown` never reads the
+            // stage folder as input.
+            pipeline = pipeline.with_request_dump(RequestDump::new(&self.stage_dir));
+        }
         let mut stats = BatchStats::default();
         for file in &files {
             let result = pipeline.process(file);

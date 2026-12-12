@@ -1,5 +1,6 @@
 mod archive;
 mod cmd;
+mod dump;
 mod llama;
 mod pipeline;
 mod stage;
@@ -62,6 +63,7 @@ mod tests {
                 "--archive-dir",
                 "done",
                 "--force",
+                "--dump-requests",
             ],
             &["okf-meta", "-v", "v.yaml", "audit", "-k", "kb", "-m", "5"],
         ] {

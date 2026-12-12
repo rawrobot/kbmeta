@@ -49,6 +49,11 @@ impl LlamaServer {
         })
     }
 
+    /// Full completions URL this client posts to.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
     /// Ask the model for metadata about `document`.
     ///
     /// `system_prompt` should already contain the base instructions and the
@@ -87,13 +92,14 @@ impl LlamaServer {
         Self::parse_response(status, &text)
     }
 
-    /// Build the chat-completions request body.
+    /// Build the chat-completions request body: exactly what
+    /// [`LlamaServer::generate_metadata`] sends, and what `RequestDump` records.
     ///
     /// * `temperature: 0` makes the output deterministic (as far as the backend
     ///   allows), so re-running a document gives the same metadata.
     /// * `response_format.json_schema` with `strict: true` makes llama-server
     ///   constrain sampling to the schema.
-    fn request_payload(&self, system_prompt: &str, document: &str, schema: &Value) -> Value {
+    pub fn request_payload(&self, system_prompt: &str, document: &str, schema: &Value) -> Value {
         serde_json::json!({
             "model": self.model,
             "temperature": 0.0,
