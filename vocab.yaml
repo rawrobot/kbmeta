@@ -1,0 +1,29 @@
+languages:
+  - canonical: rust
+    aliases: [rs, cargo]
+  - canonical: sql
+    aliases: [sqlite, postgres, postgresql]
+  - canonical: bash
+    aliases: [sh, shell, zsh]
+
+topics:
+  - canonical: embedded-databases
+    note: Local file-backed engines like SQLite or DuckDB
+    aliases: [local-db, sqlite-storage]
+  - canonical: systems-programming
+    note: Memory management, OS APIs, concurrency
+    aliases: [low-level]
+
+technologies:
+  - canonical: SQLite
+    group: database
+    aliases: [sqlite3, sqlite]
+  - canonical: Docker
+    group: containers
+    aliases: [docker-compose, dockerfile]
+
+tags:
+  - canonical: concurrency
+    aliases: [async, multithreading, wal]
+  - canonical: version-control
+    aliases: [git, github, gitlab]

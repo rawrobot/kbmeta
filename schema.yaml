@@ -1,0 +1,41 @@
+type: object
+additionalProperties: false
+required: [type, title, description, tags, topics, technologies, languages, filename, new_terms]
+properties:
+  type:
+    type: string
+    enum: [Note, Design, Reference, HowTo, Cheatsheet]
+  title:
+    type: string
+  description:
+    type: string
+  tags:
+    type: array
+    items: { type: string }
+    maxItems: 5
+  topics:
+    type: array
+    items:
+      type: string
+      enum: []
+    maxItems: 3
+  technologies:
+    type: array
+    items: { type: string }
+    maxItems: 6
+  languages:
+    type: array
+    items:
+      type: string
+      enum: []
+    maxItems: 3
+  filename:
+    type: string
+  new_terms:
+    type: object
+    additionalProperties: false
+    required: [tags, topics, technologies]
+    properties:
+      tags: { type: array, items: { type: string } }
+      topics: { type: array, items: { type: string } }
+      technologies: { type: array, items: { type: string } }
