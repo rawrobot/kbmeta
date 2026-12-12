@@ -2,6 +2,7 @@
 //! stage the result, optionally archive the source.
 
 use crate::archive::Archive;
+use crate::digest::Digest;
 use crate::dump::RequestDump;
 use crate::llama::LlamaServer;
 use crate::pipeline::{self, Outcome, Pipeline};
@@ -64,6 +65,12 @@ pub struct Run {
     #[arg(long)]
     dump_requests: bool,
 
+    /// Send documents longer than this many characters to the LLM as a digest
+    /// (start of the text + outline of all later headings); 0 = always whole.
+    /// The staged note always keeps the full text.
+    #[arg(long, default_value_t = 8000)]
+    max_chars: usize,
+
     /// Switch off thinking of hybrid reasoning models like Qwen3 (much faster);
     /// sends enable_thinking=false in both mistral.rs and llama.cpp spelling
     #[arg(long)]
@@ -108,7 +115,8 @@ impl Run {
             return Ok(());
         }
 
-        let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force);
+        let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force)
+            .with_digest(Digest::new(self.max_chars));
         if self.dump_requests {
             // Dumps go next to the staged notes. `Stage::open` ignores them
             // (no `source_hash`), and `collect_markdown` never reads the

@@ -1,5 +1,6 @@
 mod archive;
 mod cmd;
+mod digest;
 mod dump;
 mod llama;
 mod pipeline;
@@ -65,6 +66,8 @@ mod tests {
                 "--force",
                 "--dump-requests",
                 "--no-think",
+                "--max-chars",
+                "4000",
             ],
             &["okf-meta", "-v", "v.yaml", "audit", "-k", "kb", "-m", "5"],
         ] {

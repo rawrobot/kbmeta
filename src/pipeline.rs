@@ -4,12 +4,14 @@
 //! (vocab, prompt, schema, LLM client, stage) and processes one Markdown file
 //! per [`Pipeline::process`] call. [`collect_markdown`] picks the input files.
 
+use crate::digest::Digest;
 use crate::dump::RequestDump;
 use crate::llama::LlamaServer;
 use crate::stage::Stage;
 use crate::vocab::{CompiledVocab, VocabFile};
 use anyhow::{Context, Result};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -36,6 +38,9 @@ pub struct Pipeline {
     force: bool,
     /// Write every LLM request to a debug file (`run --dump-requests`).
     dump: Option<RequestDump>,
+    /// Shortens long documents before the LLM sees them (`run --max-chars`).
+    /// Defaults to no limit.
+    digest: Digest,
 }
 
 impl Pipeline {
@@ -57,6 +62,7 @@ impl Pipeline {
             stage,
             force,
             dump: None,
+            digest: Digest::unlimited(),
         }
     }
 
@@ -64,6 +70,13 @@ impl Pipeline {
     /// doesn't add yet another `new` parameter).
     pub fn with_request_dump(mut self, dump: RequestDump) -> Self {
         self.dump = Some(dump);
+        self
+    }
+
+    /// Send long documents to the LLM as a [`Digest`] (start + outline)
+    /// instead of whole.
+    pub fn with_digest(mut self, digest: Digest) -> Self {
+        self.digest = digest;
         self
     }
 
@@ -89,11 +102,24 @@ impl Pipeline {
             self.vocab.compact_prompt(&md)
         );
 
+        // What the LLM gets: the full document, or a digest of a long one.
+        // Everything else (vocab filter above, duplicate check, staged body)
+        // uses the full `md`.
+        let llm_doc = self.digest.apply(&md);
+        if let Cow::Owned(short) = &llm_doc {
+            println!(
+                "[CUT]  {}: {} -> {} chars sent to the LLM",
+                path.display(),
+                md.chars().count(),
+                short.chars().count()
+            );
+        }
+
         // Dump before the call, so the request is on disk even if the call
         // fails. A dump error is only a warning: debug output must never
         // cost the user a processed file.
         if let Some(dump) = &self.dump {
-            match dump.write(path, &self.llama, &system_prompt, &md, &self.schema) {
+            match dump.write(path, &self.llama, &system_prompt, &llm_doc, &self.schema) {
                 Ok(p) => println!("[REQ]  {} -> {}", path.display(), p.display()),
                 Err(e) => eprintln!("[WARN] request dump failed for {}: {:#}", path.display(), e),
             }
@@ -101,7 +127,7 @@ impl Pipeline {
 
         let raw_json = self
             .llama
-            .generate_metadata(&system_prompt, &md, &self.schema)?;
+            .generate_metadata(&system_prompt, &llm_doc, &self.schema)?;
         self.stage
             .ingest(&raw_json, &md, &self.compiled)
             .map(Outcome::Staged)
@@ -281,6 +307,30 @@ mod tests {
         let src = tmp.write("raw/doc.md", "# Doc\n");
         let _ = offline_pipeline(&tmp, false).process(&src);
         assert!(dumps_in(&tmp).is_empty());
+    }
+
+    #[test]
+    fn long_document_is_sent_as_digest() {
+        let tmp = TempDir::new("digest");
+        let tail = "UNIQUE-TAIL-SENTENCE";
+        let doc = format!(
+            "# Title\n{}\n## Late heading\n{tail}\n",
+            "line\n".repeat(500)
+        );
+        let src = tmp.write("raw/doc.md", &doc);
+        let dump = RequestDump::new(&tmp.path().join("stage"));
+
+        // The LLM call fails (offline), but the dump shows what was sent.
+        let _ = offline_pipeline(&tmp, false)
+            .with_digest(Digest::new(300))
+            .with_request_dump(dump)
+            .process(&src);
+
+        let name = &dumps_in(&tmp)[0];
+        let sent = fs::read_to_string(tmp.path().join("stage").join(name)).unwrap();
+        assert!(sent.contains("[document shortened for metadata"), "{sent}");
+        assert!(sent.contains("## Late heading"), "outline kept: {sent}");
+        assert!(!sent.contains(tail), "body after the head is not sent");
     }
 
     #[test]
