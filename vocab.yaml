@@ -2,6 +2,8 @@
 # `aliases` are any other spellings the model or a search may use.
 # `kind` (tool | language | topic | concept) is internal: a known tool must
 # be mentioned in the document, a known language mentioned or used in code.
+# `rejected` terms never become candidates again (set by vocab-apply).
+# This file is rewritten by vocab-apply: comments other than this are lost.
 tags:
   - canonical: rust
     kind: language

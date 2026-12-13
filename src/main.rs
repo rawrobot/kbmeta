@@ -41,7 +41,7 @@ fn main() -> Result<()> {
     let cfg = ConfigFile::load(cli.config.as_deref())?;
     let vocab_path = pick(cli.vocab, cfg.vocab.clone(), config::defaults::VOCAB.into());
     let vocab = VocabFile::load(&vocab_path)?;
-    cli.command.run(vocab, &cfg)
+    cli.command.run(vocab, &vocab_path, &cfg)
 }
 
 #[cfg(test)]
@@ -60,6 +60,7 @@ mod tests {
     fn every_subcommand_parses() {
         for args in [
             &["okf-meta", "prepare", "-s", "schema.yaml"][..],
+            &["okf-meta", "vocab-apply", "reply.yaml", "--dry-run"],
             &[
                 "okf-meta",
                 "ingest",
