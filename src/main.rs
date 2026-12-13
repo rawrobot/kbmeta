@@ -12,6 +12,7 @@ mod tag_audit;
 #[cfg(test)]
 mod test_util;
 mod vocab;
+mod vocab_apply;
 
 use anyhow::Result;
 use clap::Parser;
