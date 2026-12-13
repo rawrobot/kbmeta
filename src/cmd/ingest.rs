@@ -1,6 +1,7 @@
 //! `ingest`: stage a document using an LLM response obtained elsewhere
 //! (pasted from a chat UI, produced by another tool, a test fixture...).
 
+use crate::config::{ConfigFile, defaults, pick};
 use crate::stage::Stage;
 use crate::vocab::VocabFile;
 use anyhow::{Context, Result};
@@ -19,13 +20,14 @@ pub struct Ingest {
     #[arg(short, long)]
     response: Option<PathBuf>,
 
-    /// Output directory for processed Markdown notes
-    #[arg(short, long, default_value = "./stage")]
-    stage_dir: PathBuf,
+    /// Output directory for processed Markdown notes [config: paths.stage; default: ./stage]
+    #[arg(short, long)]
+    stage_dir: Option<PathBuf>,
 
     /// JSONL queue file for proposed new vocabulary terms
-    #[arg(long, default_value = "./stage/new_terms.jsonl")]
-    new_terms_queue: PathBuf,
+    /// [config: paths.queue; default: ./stage/new_terms.jsonl]
+    #[arg(long)]
+    new_terms_queue: Option<PathBuf>,
 
     /// Stage the document even if identical source text is already staged
     #[arg(long)]
@@ -33,10 +35,20 @@ pub struct Ingest {
 }
 
 impl Ingest {
-    pub fn run(self, vocab: VocabFile) -> Result<()> {
+    pub fn run(self, vocab: VocabFile, cfg: &ConfigFile) -> Result<()> {
+        let stage_dir = pick(
+            self.stage_dir.clone(),
+            cfg.paths.stage.clone(),
+            defaults::STAGE.into(),
+        );
+        let queue = pick(
+            self.new_terms_queue.clone(),
+            cfg.paths.queue.clone(),
+            defaults::QUEUE.into(),
+        );
         let md = fs::read_to_string(&self.doc)
             .with_context(|| format!("Failed to read {:?}", self.doc))?;
-        let mut stage = Stage::open(&self.stage_dir, &self.new_terms_queue)?;
+        let mut stage = Stage::open(&stage_dir, &queue)?;
 
         // Same duplicate rule as `run`: identical source text is staged once.
         // Checked before the response is read, and the message names the

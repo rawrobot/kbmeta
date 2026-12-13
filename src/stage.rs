@@ -46,15 +46,18 @@ pub struct NewTerms {
 /// Empty fields are left out of the note (`skip_serializing_if`), so a note
 /// shows only what was actually found. The queue serializes all four fields
 /// through [`Candidates::queue_json`], so every queue line has the same shape.
-#[derive(Debug, Serialize, Default, Clone, PartialEq, Eq)]
+///
+/// Also deserialized: the tag audit reads queue lines back (missing fields
+/// default to empty).
+#[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
 pub struct Candidates {
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub topics: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub technologies: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<String>,
 }
 
@@ -68,7 +71,7 @@ impl Candidates {
 
     /// Remove every candidate the vocabulary knows in any field (see
     /// [`CompiledVocab::knows`]).
-    fn drop_known(&mut self, vocab: &CompiledVocab) {
+    pub fn drop_known(&mut self, vocab: &CompiledVocab) {
         for field in [
             &mut self.tags,
             &mut self.topics,
@@ -318,7 +321,11 @@ impl Stage {
         )
         .with_context(|| format!("Failed to write {:?}", out_path))?;
 
-        if !fm.candidates.is_empty() {
+        // A document staged before (`run --force`) always gets a line, even an
+        // empty one: the review reads the last line per `source_hash`, so the
+        // old line must not keep winning with candidates the note lost.
+        let restaged = self.staged.contains_key(&hash);
+        if restaged || !fm.candidates.is_empty() {
             // The queue references the note by `source_hash`, not by path:
             // archived originals get deleted and staged notes are moved
             // around by hand, but the hash travels with the note's
@@ -328,7 +335,14 @@ impl Stage {
                 .file_name()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            self.append_candidates(&fm.timestamp, &hash, &note, &fm.candidates)?;
+            self.append_candidates(QueueLine {
+                timestamp: &fm.timestamp,
+                source_hash: &hash,
+                note: &note,
+                title: &fm.title,
+                description: &fm.description,
+                candidates: &fm.candidates,
+            })?;
         }
 
         self.staged.insert(hash, out_path.clone());
@@ -340,26 +354,26 @@ impl Stage {
     ///
     /// ```json
     /// {"timestamp":"…","source_hash":"fnv1a64:…","note":"x.md",
+    ///  "title":"…","description":"…",
     ///  "candidates":{"tags":[…],"topics":[…],"technologies":[…],"languages":[…]}}
     /// ```
     ///
+    /// `title` and `description` tell the reviewing LLM what the document was
+    /// about, even after the note was moved or deleted.
+    ///
     /// Lines written by older versions (`source_doc` + `new_terms`) stay in
     /// the file; readers should accept both shapes.
-    fn append_candidates(
-        &self,
-        timestamp: &str,
-        source_hash: &str,
-        note: &str,
-        candidates: &Candidates,
-    ) -> Result<()> {
+    fn append_candidates(&self, q: QueueLine) -> Result<()> {
         if let Some(p) = self.queue_path.parent() {
             fs::create_dir_all(p)?;
         }
         let line = serde_json::to_string(&serde_json::json!({
-            "timestamp": timestamp,
-            "source_hash": source_hash,
-            "note": note,
-            "candidates": candidates.queue_json(),
+            "timestamp": q.timestamp,
+            "source_hash": q.source_hash,
+            "note": q.note,
+            "title": q.title,
+            "description": q.description,
+            "candidates": q.candidates.queue_json(),
         }))?;
         let mut f = fs::OpenOptions::new()
             .create(true)
@@ -369,6 +383,16 @@ impl Stage {
         writeln!(f, "{}", line)?;
         Ok(())
     }
+}
+
+/// Everything one review-queue line holds (see [`Stage::append_candidates`]).
+struct QueueLine<'a> {
+    timestamp: &'a str,
+    source_hash: &'a str,
+    note: &'a str,
+    title: &'a str,
+    description: &'a str,
+    candidates: &'a Candidates,
 }
 
 /// `<dir>/<stem>.md`, or `<stem>_2.md`, `<stem>_3.md`... if taken.
@@ -563,6 +587,9 @@ languages:
         let line = &lines[0];
         assert_eq!(line["source_hash"], source_hash(doc));
         assert_eq!(line["note"], "actors.md");
+        // What the document is about, for the vocabulary review.
+        assert_eq!(line["title"], "Actors");
+        assert_eq!(line["description"], "D");
         assert_eq!(
             line["candidates"]["topics"],
             serde_json::json!(["actor-model"])
@@ -613,6 +640,27 @@ languages:
         let text = fs::read_to_string(&out).unwrap();
         assert!(!text.contains("candidates"), "{text}");
         assert!(queue_lines(&tmp).is_empty());
+    }
+
+    #[test]
+    fn restaging_without_candidates_supersedes_old_queue_line() {
+        // `run --force` on a document whose new reply has no unknown terms:
+        // an empty line must be written so the stale one no longer wins.
+        let tmp = TempDir::new("restage");
+        let mut stage = open(&tmp);
+        let with = r#"{"type":"Note","title":"T","description":"D",
+            "tags":["brand-new"],"topics":[],"technologies":[],
+            "languages":[],"filename":"doc"}"#;
+        let without = r#"{"type":"Note","title":"T","description":"D",
+            "tags":["github"],"topics":[],"technologies":[],
+            "languages":[],"filename":"doc"}"#;
+        stage.ingest(with, "body", &vocab()).unwrap();
+        stage.ingest(without, "body", &vocab()).unwrap();
+
+        let lines = queue_lines(&tmp);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["source_hash"], source_hash("body"));
+        assert_eq!(lines[1]["candidates"]["tags"], serde_json::json!([]));
     }
 
     #[test]

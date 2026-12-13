@@ -2,6 +2,7 @@
 //! stage the result, optionally archive the source.
 
 use crate::archive::Archive;
+use crate::config::{ConfigFile, defaults, pick};
 use crate::digest::Digest;
 use crate::dump::RequestDump;
 use crate::llama::LlamaServer;
@@ -14,46 +15,51 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// Flags of `run`. Every setting is optional here: a missing flag falls back
+/// to `okf-meta.toml`, then to the built-in default (see [`Run::settings`]).
 #[derive(Args)]
 pub struct Run {
     /// Path to a single .md file OR a folder containing .md files
     #[arg(short, long)]
     input: PathBuf,
 
-    /// Base system prompt file
-    #[arg(short, long, default_value = "prompt.md")]
-    prompt: PathBuf,
+    /// Base system prompt file [config: paths.prompt; default: prompt.md]
+    #[arg(short, long)]
+    prompt: Option<PathBuf>,
 
-    /// Readable YAML schema template
-    #[arg(short, long, default_value = "schema.yaml")]
-    schema: PathBuf,
+    /// Readable YAML schema template [config: paths.schema; default: schema.yaml]
+    #[arg(short, long)]
+    schema: Option<PathBuf>,
 
-    /// llama.cpp server base URL (also reads LLAMA_ENDPOINT env var)
-    #[arg(long, env = "LLAMA_ENDPOINT", default_value = "http://127.0.0.1:8080")]
-    endpoint: String,
+    /// LLM server base URL [env: LLAMA_ENDPOINT; config: llm.endpoint;
+    /// default: http://127.0.0.1:8080]
+    #[arg(long, env = "LLAMA_ENDPOINT")]
+    endpoint: Option<String>,
 
-    /// Optional API key if llama-server was started with --api-key
+    /// Optional API key if the server was started with --api-key
+    /// [env: LLAMA_API_KEY; config: llm.api_key_env names another variable]
     #[arg(long, env = "LLAMA_API_KEY")]
     api_key: Option<String>,
 
     /// Max seconds to wait for one LLM answer, generation included; 0 = no limit
-    /// (also reads LLAMA_TIMEOUT)
-    #[arg(long, env = "LLAMA_TIMEOUT", default_value_t = 600)]
-    timeout: u64,
+    /// [env: LLAMA_TIMEOUT; config: llm.timeout; default: 600]
+    #[arg(long, env = "LLAMA_TIMEOUT")]
+    timeout: Option<u64>,
 
-    /// Model identifier sent in request payload
-    #[arg(short, long, default_value = "local-model")]
-    model: String,
+    /// Model identifier sent in request payload [config: llm.model; default: local-model]
+    #[arg(short, long)]
+    model: Option<String>,
 
-    /// Output directory for processed Markdown notes
-    #[arg(long, default_value = "./stage")]
-    stage_dir: PathBuf,
+    /// Output directory for processed Markdown notes [config: paths.stage; default: ./stage]
+    #[arg(long)]
+    stage_dir: Option<PathBuf>,
 
     /// JSONL queue file for proposed new vocabulary terms
-    #[arg(long, default_value = "./stage/new_terms.jsonl")]
-    new_terms_queue: PathBuf,
+    /// [config: paths.queue; default: ./stage/new_terms.jsonl]
+    #[arg(long)]
+    new_terms_queue: Option<PathBuf>,
 
-    /// Move processed source files into an archive folder (optional)
+    /// Move processed source files into an archive folder [config: paths.archive]
     #[arg(long)]
     archive_dir: Option<PathBuf>,
 
@@ -62,29 +68,113 @@ pub struct Run {
     force: bool,
 
     /// Debug: write each full LLM request to <stage-dir>/reqYYMMDD_HHMMSS.md
+    /// [config: run.dump_requests]
     #[arg(long)]
     dump_requests: bool,
 
     /// Send documents longer than this many characters to the LLM as a digest
     /// (start of the text + outline of all later headings); 0 = always whole.
-    /// The staged note always keeps the full text.
-    #[arg(long, default_value_t = 8000)]
-    max_chars: usize,
+    /// The staged note always keeps the full text. [config: run.max_chars; default: 8000]
+    #[arg(long)]
+    max_chars: Option<usize>,
 
     /// Also send the vocabulary as a spelling hint in the system prompt. Off by
     /// default: small models tend to copy its lists instead of describing the
     /// document; spellings are mapped to the vocabulary in code either way
+    /// [config: run.vocab_hint]
     #[arg(long)]
     vocab_hint: bool,
 
     /// Switch off thinking of hybrid reasoning models like Qwen3 (much faster);
     /// sends enable_thinking=false in both mistral.rs and llama.cpp spelling
+    /// [config: llm.no_think]
     #[arg(long)]
     no_think: bool,
 }
 
+/// Every `run` setting after merging flag/env, config file and default.
+/// The command body reads only this, never the raw flags.
+#[derive(Debug, PartialEq, Eq)]
+pub struct RunSettings {
+    pub input: PathBuf,
+    pub prompt: PathBuf,
+    pub schema: PathBuf,
+    pub endpoint: String,
+    pub api_key: Option<String>,
+    pub timeout: u64,
+    pub model: String,
+    pub stage_dir: PathBuf,
+    pub new_terms_queue: PathBuf,
+    pub archive_dir: Option<PathBuf>,
+    pub force: bool,
+    pub dump_requests: bool,
+    pub max_chars: usize,
+    pub vocab_hint: bool,
+    pub no_think: bool,
+}
+
 impl Run {
-    /// `--timeout` as the client wants it: `0` means no limit.
+    /// Merge flags (and env vars, already folded in by clap) with the config
+    /// file and the defaults. A boolean flag can only switch a feature on;
+    /// the file can set it either way.
+    pub fn settings(self, cfg: &ConfigFile) -> RunSettings {
+        let api_key = self.api_key.or_else(|| {
+            cfg.llm
+                .api_key_env
+                .as_deref()
+                .and_then(|var| std::env::var(var).ok())
+        });
+        RunSettings {
+            input: self.input,
+            prompt: pick(
+                self.prompt,
+                cfg.paths.prompt.clone(),
+                defaults::PROMPT.into(),
+            ),
+            schema: pick(
+                self.schema,
+                cfg.paths.schema.clone(),
+                defaults::SCHEMA.into(),
+            ),
+            endpoint: pick(
+                self.endpoint,
+                cfg.llm.endpoint.clone(),
+                defaults::ENDPOINT.into(),
+            ),
+            api_key,
+            timeout: pick(self.timeout, cfg.llm.timeout, defaults::TIMEOUT),
+            model: pick(self.model, cfg.llm.model.clone(), defaults::MODEL.into()),
+            stage_dir: pick(
+                self.stage_dir,
+                cfg.paths.stage.clone(),
+                defaults::STAGE.into(),
+            ),
+            new_terms_queue: pick(
+                self.new_terms_queue,
+                cfg.paths.queue.clone(),
+                defaults::QUEUE.into(),
+            ),
+            archive_dir: self.archive_dir.or_else(|| cfg.paths.archive.clone()),
+            force: self.force,
+            dump_requests: pick(
+                self.dump_requests.then_some(true),
+                cfg.run.dump_requests,
+                false,
+            ),
+            max_chars: pick(self.max_chars, cfg.run.max_chars, defaults::RUN_MAX_CHARS),
+            vocab_hint: pick(self.vocab_hint.then_some(true), cfg.run.vocab_hint, false),
+            no_think: pick(self.no_think.then_some(true), cfg.llm.no_think, false),
+        }
+    }
+
+    /// Resolve the settings, then run the batch.
+    pub fn run(self, vocab: VocabFile, cfg: &ConfigFile) -> Result<()> {
+        self.settings(cfg).run(vocab)
+    }
+}
+
+impl RunSettings {
+    /// `timeout` as the client wants it: `0` means no limit.
     ///
     /// The 600 s default fits a CPU-only machine on typical notes. Very long
     /// documents or big models may need more, or `0`.
@@ -235,15 +325,103 @@ mod tests {
         // Default assumes LLAMA_TIMEOUT is not set in the test environment.
         if std::env::var_os("LLAMA_TIMEOUT").is_none() {
             assert_eq!(
-                parse_run(&[]).response_timeout(),
+                parse_run(&[])
+                    .settings(&ConfigFile::default())
+                    .response_timeout(),
                 Some(Duration::from_secs(600))
             );
         }
         assert_eq!(
-            parse_run(&["--timeout", "1800"]).response_timeout(),
+            parse_run(&["--timeout", "1800"])
+                .settings(&ConfigFile::default())
+                .response_timeout(),
             Some(Duration::from_secs(1800))
         );
-        assert_eq!(parse_run(&["--timeout", "0"]).response_timeout(), None);
+        assert_eq!(
+            parse_run(&["--timeout", "0"])
+                .settings(&ConfigFile::default())
+                .response_timeout(),
+            None
+        );
+    }
+
+    #[test]
+    fn config_values_used_when_no_flags() {
+        let cfg = ConfigFile::parse(
+            "[llm]\nendpoint = \"http://h:1\"\nmodel = \"m\"\nno_think = true\n\
+             [run]\nmax_chars = 4000\nvocab_hint = true\n[paths]\nstage = \"st\"\n",
+            Path::new(""),
+        )
+        .unwrap();
+        let s = parse_run(&[]).settings(&cfg);
+        if std::env::var_os("LLAMA_ENDPOINT").is_none() {
+            assert_eq!(s.endpoint, "http://h:1");
+        }
+        assert_eq!(s.model, "m");
+        assert!(s.no_think);
+        assert!(s.vocab_hint);
+        assert_eq!(s.max_chars, 4000);
+        assert_eq!(s.stage_dir, PathBuf::from("st"));
+    }
+
+    #[test]
+    fn every_config_key_reaches_settings() {
+        // `api_key_env` names a variable that surely exists: PATH.
+        let cfg = ConfigFile::parse(
+            "[llm]\nendpoint = \"http://h:1\"\nmodel = \"m\"\ntimeout = 7\nno_think = true\n\
+             api_key_env = \"PATH\"\n\
+             [paths]\nschema = \"s.yaml\"\nprompt = \"p.md\"\nstage = \"st\"\n\
+             queue = \"q.jsonl\"\narchive = \"ar\"\n\
+             [run]\nmax_chars = 4000\nvocab_hint = true\ndump_requests = true\n",
+            Path::new("/kb"),
+        )
+        .unwrap();
+        let s = parse_run(&[]).settings(&cfg);
+        if std::env::var_os("LLAMA_ENDPOINT").is_none() {
+            assert_eq!(s.endpoint, "http://h:1");
+        }
+        if std::env::var_os("LLAMA_TIMEOUT").is_none() {
+            assert_eq!(s.timeout, 7);
+        }
+        if std::env::var_os("LLAMA_API_KEY").is_none() {
+            assert_eq!(s.api_key, std::env::var("PATH").ok());
+        }
+        assert_eq!(s.model, "m");
+        assert!(s.no_think && s.vocab_hint && s.dump_requests);
+        assert_eq!(s.schema, PathBuf::from("/kb/s.yaml"));
+        assert_eq!(s.prompt, PathBuf::from("/kb/p.md"));
+        assert_eq!(s.stage_dir, PathBuf::from("/kb/st"));
+        assert_eq!(s.new_terms_queue, PathBuf::from("/kb/q.jsonl"));
+        assert_eq!(s.archive_dir, Some(PathBuf::from("/kb/ar")));
+        assert_eq!(s.max_chars, 4000);
+    }
+
+    #[test]
+    fn flag_beats_config() {
+        let cfg = ConfigFile::parse(
+            "[llm]\nmodel = \"file-model\"\n[run]\nmax_chars = 4000\n",
+            Path::new(""),
+        )
+        .unwrap();
+        let s = parse_run(&["--max-chars", "100", "--model", "cli-model"]).settings(&cfg);
+        assert_eq!(s.max_chars, 100);
+        assert_eq!(s.model, "cli-model");
+    }
+
+    #[test]
+    fn defaults_without_config() {
+        let s = parse_run(&[]).settings(&ConfigFile::default());
+        if std::env::var_os("LLAMA_ENDPOINT").is_none() {
+            assert_eq!(s.endpoint, "http://127.0.0.1:8080");
+        }
+        assert_eq!(s.model, "local-model");
+        assert_eq!(s.max_chars, 8000);
+        assert_eq!(s.prompt, PathBuf::from("prompt.md"));
+        assert_eq!(s.schema, PathBuf::from("schema.yaml"));
+        assert_eq!(s.stage_dir, PathBuf::from("./stage"));
+        assert_eq!(s.new_terms_queue, PathBuf::from("./stage/new_terms.jsonl"));
+        assert_eq!(s.archive_dir, None);
+        assert!(!s.no_think && !s.vocab_hint && !s.dump_requests);
     }
 
     #[test]

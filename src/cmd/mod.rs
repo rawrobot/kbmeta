@@ -3,15 +3,20 @@
 //! dispatches, so adding a command means a new file here plus one enum variant.
 
 mod audit;
+mod config;
 mod ingest;
 mod prepare;
 mod run;
+mod tag_audit;
 
 pub use audit::Audit;
+pub use config::ShowConfig;
 pub use ingest::Ingest;
 pub use prepare::Prepare;
 pub use run::Run;
+pub use tag_audit::TagAudit;
 
+use crate::config::ConfigFile;
 use crate::vocab::VocabFile;
 use anyhow::Result;
 use clap::Subcommand;
@@ -29,17 +34,27 @@ pub enum Command {
 
     /// Scan KB directory for frequent new terms and near-duplicate aliases
     Audit(Audit),
+
+    /// Build a request asking a powerful LLM for vocabulary advice on the
+    /// candidates in the review queue
+    TagAudit(TagAudit),
+
+    /// Print the effective settings (okf-meta.toml, env vars, defaults)
+    Config(ShowConfig),
 }
 
 impl Command {
     /// Execute the selected subcommand. Every command needs the controlled
-    /// vocabulary, so `main` loads it once and hands it over here.
-    pub fn run(self, vocab: VocabFile) -> Result<()> {
+    /// vocabulary, so `main` loads it once and hands it over here, together
+    /// with the settings file each command falls back to for missing flags.
+    pub fn run(self, vocab: VocabFile, cfg: &ConfigFile) -> Result<()> {
         match self {
-            Command::Prepare(cmd) => cmd.run(vocab),
-            Command::Ingest(cmd) => cmd.run(vocab),
-            Command::Run(cmd) => cmd.run(vocab),
-            Command::Audit(cmd) => cmd.run(vocab),
+            Command::Prepare(cmd) => cmd.run(vocab, cfg),
+            Command::Ingest(cmd) => cmd.run(vocab, cfg),
+            Command::Run(cmd) => cmd.run(vocab, cfg),
+            Command::Audit(cmd) => cmd.run(vocab, cfg),
+            Command::TagAudit(cmd) => cmd.run(vocab, cfg),
+            Command::Config(cmd) => cmd.run(cfg),
         }
     }
 }

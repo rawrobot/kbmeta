@@ -1,5 +1,6 @@
 //! `audit`: report unknown and near-duplicate terms used across the KB.
 
+use crate::config::ConfigFile;
 use crate::vocab::VocabFile;
 use anyhow::Result;
 use clap::Args;
@@ -17,7 +18,7 @@ pub struct Audit {
 }
 
 impl Audit {
-    pub fn run(self, vocab: VocabFile) -> Result<()> {
+    pub fn run(self, vocab: VocabFile, _cfg: &ConfigFile) -> Result<()> {
         vocab.audit(&self.kb_dir, self.min_count)
     }
 }
