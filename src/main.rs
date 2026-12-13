@@ -6,6 +6,7 @@ mod dump;
 mod llama;
 mod mention;
 mod pipeline;
+mod search;
 mod stage;
 mod tag_audit;
 #[cfg(test)]
@@ -57,7 +58,7 @@ mod tests {
     #[test]
     fn every_subcommand_parses() {
         for args in [
-            &["okf-meta", "prepare", "-d", "a.md", "--json-schema"][..],
+            &["okf-meta", "prepare", "-s", "schema.yaml"][..],
             &[
                 "okf-meta",
                 "ingest",
@@ -77,13 +78,13 @@ mod tests {
                 "--force",
                 "--dump-requests",
                 "--no-think",
-                "--vocab-hint",
                 "--max-chars",
                 "4000",
             ],
-            &["okf-meta", "-v", "v.yaml", "audit", "-k", "kb", "-m", "5"],
+            &["okf-meta", "-v", "v.yaml", "config"],
             &["okf-meta", "--config", "c.toml", "run", "-i", "raw"],
             &["okf-meta", "config"],
+            &["okf-meta", "search", "+shell linux -windows", "kb", "stage"],
             &["okf-meta", "tag-audit", "--dump", "--max-chars", "5000"],
         ] {
             if let Err(e) = Cli::try_parse_from(args) {
@@ -94,7 +95,7 @@ mod tests {
 
     #[test]
     fn global_vocab_flag_works_after_subcommand() {
-        let cli = Cli::try_parse_from(["okf-meta", "audit", "-v", "custom.yaml"]).unwrap();
+        let cli = Cli::try_parse_from(["okf-meta", "config", "-v", "custom.yaml"]).unwrap();
         assert_eq!(cli.vocab, Some(PathBuf::from("custom.yaml")));
     }
 }

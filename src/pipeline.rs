@@ -27,8 +27,7 @@ pub enum Outcome {
 }
 
 pub struct Pipeline {
-    vocab: VocabFile,
-    /// Lookup indexes derived from `vocab`, built once instead of per file.
+    /// Tag lookup derived from the vocabulary, built once instead of per file.
     compiled: CompiledVocab,
     base_prompt: String,
     schema: Value,
@@ -41,11 +40,6 @@ pub struct Pipeline {
     /// Shortens long documents before the LLM sees them (`run --max-chars`).
     /// Defaults to no limit.
     digest: Digest,
-    /// Append the vocab block to the system prompt (`run --vocab-hint`).
-    /// Off by default: small models copy its lists instead of describing the
-    /// document, and `VocabIndex::classify` maps spellings to canonical names
-    /// anyway. Bigger models may still benefit from it.
-    vocab_hint: bool,
 }
 
 impl Pipeline {
@@ -59,7 +53,6 @@ impl Pipeline {
     ) -> Self {
         let compiled = vocab.compile();
         Self {
-            vocab,
             compiled,
             base_prompt,
             schema,
@@ -68,7 +61,6 @@ impl Pipeline {
             force,
             dump: None,
             digest: Digest::unlimited(),
-            vocab_hint: false,
         }
     }
 
@@ -76,12 +68,6 @@ impl Pipeline {
     /// doesn't add yet another `new` parameter).
     pub fn with_request_dump(mut self, dump: RequestDump) -> Self {
         self.dump = Some(dump);
-        self
-    }
-
-    /// Send the vocabulary block as a spelling hint (see the field doc).
-    pub fn with_vocab_hint(mut self, on: bool) -> Self {
-        self.vocab_hint = on;
         self
     }
 
@@ -106,21 +92,13 @@ impl Pipeline {
             return Ok(Outcome::AlreadyStaged(existing.to_path_buf()));
         }
 
-        // The vocab block (only with --vocab-hint) is per document:
-        // technologies/tags are filtered to those the document mentions (see
-        // `VocabFile::compact_prompt`).
-        let system_prompt = if self.vocab_hint {
-            format!(
-                "{}\n\n{}",
-                self.base_prompt.trim(),
-                self.vocab.compact_prompt(&md)
-            )
-        } else {
-            self.base_prompt.trim().to_string()
-        };
+        // No vocabulary in the prompt: small models copy such lists instead
+        // of describing the document, and `CompiledVocab::classify` maps
+        // every spelling to the canonical tag anyway.
+        let system_prompt = self.base_prompt.trim().to_string();
 
         // What the LLM gets: the full document, or a digest of a long one.
-        // Everything else (vocab filter above, duplicate check, staged body)
+        // Everything else (evidence checks, duplicate check, staged body)
         // uses the full `md`.
         let llm_doc = self.digest.apply(&md);
         if let Cow::Owned(short) = &llm_doc {
@@ -360,20 +338,12 @@ mod tests {
     }
 
     #[test]
-    fn vocab_block_is_not_sent_by_default() {
-        // Small models copy the vocab lists verbatim instead of describing
-        // the document; the code maps spellings itself, so no hint is needed.
+    fn vocab_is_not_sent_to_the_model() {
+        // Small models copy vocab lists verbatim instead of describing the
+        // document; the code maps spellings itself.
         let tmp = TempDir::new("nohint");
         let sent = dumped_request(&tmp, offline_pipeline(&tmp, false), "# Doc\n");
         assert!(!sent.contains("VOCABULARY"), "{sent}");
-    }
-
-    #[test]
-    fn vocab_block_is_sent_with_vocab_hint() {
-        let tmp = TempDir::new("hint");
-        let pipeline = offline_pipeline(&tmp, false).with_vocab_hint(true);
-        let sent = dumped_request(&tmp, pipeline, "# Doc\n");
-        assert!(sent.contains("VOCABULARY"), "{sent}");
     }
 
     #[test]

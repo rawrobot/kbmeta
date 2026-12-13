@@ -146,7 +146,7 @@ mod tests {
     use super::*;
     use crate::test_util::TempDir;
 
-    const LINE: &str = r#"{"source_hash":"h","note":"n.md","title":"T","description":"D","candidates":{"tags":["actor-model"]}}"#;
+    const LINE: &str = r#"{"source_hash":"h","note":"n.md","title":"T","description":"D","candidates":["actor-model"]}"#;
 
     fn cmd(tmp: &TempDir, dump: bool) -> TagAudit {
         TagAudit {
@@ -178,7 +178,7 @@ mod tests {
         let tmp = TempDir::new("audit-dump");
         let (out, log) = run(cmd(&tmp, true));
         assert!(out.starts_with("# Rules"), "{out}");
-        assert!(out.contains("tags: actor-model:1 [1]"), "{out}");
+        assert!(out.contains("actor-model:1 [1]"), "{out}");
         assert!(!tmp.path().join("out/request.md").exists());
         assert!(
             log.contains("[TAG-AUDIT] 1 queue lines, 1 documents, 1 terms"),

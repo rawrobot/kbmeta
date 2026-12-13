@@ -1,29 +1,39 @@
-languages:
+# Controlled tags. `canonical` is the tag written to notes (lowercase slug);
+# `aliases` are any other spellings the model or a search may use.
+# `kind` (tool | language | topic | concept) is internal: a known tool must
+# be mentioned in the document, a known language mentioned or used in code.
+tags:
   - canonical: rust
+    kind: language
     aliases: [rs, cargo]
   - canonical: sql
-    aliases: [sqlite, postgres, postgresql]
+    kind: language
   - canonical: bash
+    kind: language
     aliases: [sh, shell, zsh]
 
-topics:
   - canonical: embedded-databases
+    kind: topic
     note: Local file-backed engines like SQLite or DuckDB
     aliases: [local-db, sqlite-storage]
   - canonical: systems-programming
+    kind: topic
     note: Memory management, OS APIs, concurrency
     aliases: [low-level]
 
-technologies:
-  - canonical: SQLite
-    group: database
-    aliases: [sqlite3, sqlite]
-  - canonical: Docker
-    group: containers
-    aliases: [docker-compose, dockerfile]
+  - canonical: sqlite
+    kind: tool
+    aliases: [SQLite, sqlite3]
+  - canonical: docker
+    kind: tool
+    aliases: [Docker, docker-compose, dockerfile]
+  - canonical: postgresql
+    kind: tool
+    aliases: [postgres, PostgreSQL]
 
-tags:
   - canonical: concurrency
+    kind: concept
     aliases: [async, multithreading, wal]
   - canonical: version-control
+    kind: concept
     aliases: [git, github, gitlab]

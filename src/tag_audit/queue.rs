@@ -1,9 +1,9 @@
 //! Reading the review queue `new_terms.jsonl`.
 
-use crate::stage::{Candidates, NewTerms};
-use crate::vocab::CompiledVocab;
+use crate::vocab::{CompiledVocab, tag_slug};
 use anyhow::{Context, Result};
 use serde::Deserialize;
+use serde_json::Value;
 use std::fs;
 use std::path::Path;
 
@@ -16,7 +16,8 @@ pub struct QueueEntry {
     pub note: String,
     pub title: Option<String>,
     pub description: Option<String>,
-    pub candidates: Candidates,
+    /// Candidate tags as slugs, deduped, in line order.
+    pub candidates: Vec<String>,
 }
 
 /// The queue after reading: one entry per document, plus counters for the
@@ -33,18 +34,19 @@ pub struct ReviewQueue {
     pub bad_lines: Vec<usize>,
 }
 
-/// Every key either line shape can have. Which shape a line is gets decided
-/// in code, so a half-broken line is reported instead of guessed.
+/// Every key any line shape can have. Which shape a line is gets decided in
+/// code, so a half-broken line is reported instead of guessed.
 #[derive(Deserialize)]
 struct RawLine {
     source_hash: Option<String>,
     note: Option<String>,
     title: Option<String>,
     description: Option<String>,
-    candidates: Option<Candidates>,
-    // Legacy shape (before candidates).
+    /// A list (tags-only lines) or a per-field object (four-field lines).
+    candidates: Option<Value>,
+    // Oldest shape (before candidates).
     source_doc: Option<String>,
-    new_terms: Option<NewTerms>,
+    new_terms: Option<Value>,
 }
 
 /// Title or description as one display line: whitespace runs (newlines
@@ -55,30 +57,54 @@ fn one_line(text: Option<String>) -> Option<String> {
     (!joined.is_empty()).then_some(joined)
 }
 
-impl RawLine {
-    /// Turn into an entry, or `None` if the line matches neither shape.
-    fn into_entry(self, line_no: usize) -> Option<QueueEntry> {
-        if let (Some(hash), Some(candidates)) = (self.source_hash, self.candidates) {
-            return Some(QueueEntry {
-                key: hash,
-                note: self.note.unwrap_or_default(),
-                title: one_line(self.title),
-                description: one_line(self.description),
-                candidates,
-            });
+/// Every string in `value`: the value itself if it is a list, or the lists
+/// under each key of an object (`{"tags":[…],"topics":[…]}`), in key order
+/// tags, topics, technologies, languages. `None` for any other shape.
+fn flatten(value: &Value) -> Option<Vec<String>> {
+    let strings = |v: &Value| -> Option<Vec<String>> {
+        v.as_array()?
+            .iter()
+            .map(|x| x.as_str().map(str::to_string))
+            .collect()
+    };
+    match value {
+        Value::Array(_) => strings(value),
+        Value::Object(map) => {
+            let mut out = Vec::new();
+            for key in ["tags", "topics", "technologies", "languages"] {
+                if let Some(list) = map.get(key) {
+                    out.extend(strings(list)?);
+                }
+            }
+            Some(out)
         }
-        let (doc, terms) = (self.source_doc?, self.new_terms?);
+        _ => None,
+    }
+}
+
+impl RawLine {
+    /// Turn into an entry, or `None` if the line matches no shape.
+    fn into_entry(self, line_no: usize) -> Option<QueueEntry> {
+        let (key, note, terms) = match (self.source_hash, &self.candidates) {
+            (Some(hash), Some(c)) => (hash, self.note.unwrap_or_default(), flatten(c)?),
+            _ => (
+                format!("legacy:{line_no}"),
+                self.source_doc?,
+                flatten(self.new_terms.as_ref()?)?,
+            ),
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        for slug in terms.iter().map(|t| tag_slug(t)) {
+            if !slug.is_empty() && !candidates.contains(&slug) {
+                candidates.push(slug);
+            }
+        }
         Some(QueueEntry {
-            key: format!("legacy:{line_no}"),
-            note: doc,
+            key,
+            note,
             title: one_line(self.title),
             description: one_line(self.description),
-            candidates: Candidates {
-                tags: terms.tags,
-                topics: terms.topics,
-                technologies: terms.technologies,
-                languages: Vec::new(),
-            },
+            candidates,
         })
     }
 }
@@ -95,6 +121,8 @@ impl ReviewQueue {
     ///
     /// * Blank lines are ignored; unparseable lines are counted in
     ///   `bad_lines` and skipped.
+    /// * Old line shapes (per-field `candidates`, `new_terms`) are flattened
+    ///   into one list of slugs.
     /// * Several lines for one `source_hash`: the last one wins and takes
     ///   the position of that last line.
     /// * Candidates the vocabulary knows by now (it grew since the line was
@@ -117,7 +145,7 @@ impl ReviewQueue {
                 queue.entries.remove(pos);
                 queue.superseded += 1;
             }
-            entry.candidates.drop_known(vocab);
+            entry.candidates.retain(|t| !vocab.knows(t));
             queue.entries.push(entry);
         }
         queue.entries.retain(|e| !e.candidates.is_empty());
@@ -131,55 +159,57 @@ mod tests {
     use crate::vocab::VocabFile;
 
     fn vocab() -> CompiledVocab {
-        let v: VocabFile = serde_yaml::from_str(
-            "technologies:\n  - canonical: SQLite\n    aliases: [sqlite3, sqlite]\n",
-        )
-        .unwrap();
+        let v: VocabFile =
+            serde_yaml::from_str("tags:\n  - canonical: sqlite\n    aliases: [SQLite, sqlite3]\n")
+                .unwrap();
         v.compile()
     }
 
-    const CURRENT: &str = r#"{"timestamp":"t","source_hash":"h1","note":"a.md","title":"A","description":"About A","candidates":{"tags":["x"],"topics":[],"technologies":["Tokio"],"languages":[]}}"#;
+    const CURRENT: &str = r#"{"timestamp":"t","source_hash":"h1","note":"a.md","title":"A","description":"About A","candidates":["x","tokio"]}"#;
+    const FOUR_FIELD: &str = r#"{"source_hash":"h0","note":"f.md","candidates":{"tags":["Fault Tolerance"],"topics":["fault-tolerance"],"technologies":["Tokio"],"languages":["c"]}}"#;
     const LEGACY: &str = r#"{"new_terms":{"tags":["y"],"technologies":["SQLite (sqlite3)"],"topics":[]},"source_doc":"old_doc","timestamp":"t"}"#;
 
     #[test]
-    fn reads_current_and_legacy_lines() {
-        let q = ReviewQueue::parse(&format!("{LEGACY}\n{CURRENT}\n"), &vocab());
-        assert_eq!(q.lines, 2);
-        assert_eq!(q.entries.len(), 2);
+    fn reads_all_line_shapes() {
+        let q = ReviewQueue::parse(&format!("{LEGACY}\n{FOUR_FIELD}\n{CURRENT}\n"), &vocab());
+        assert_eq!(q.lines, 3);
+        assert_eq!(q.entries.len(), 3);
         let legacy = &q.entries[0];
         assert_eq!(legacy.key, "legacy:1");
         assert_eq!(legacy.note, "old_doc");
-        assert_eq!(legacy.candidates.tags, ["y"]);
-        assert_eq!(legacy.title, None);
-        let cur = &q.entries[1];
+        assert_eq!(legacy.candidates, ["y"]); // SQLite (sqlite3) is known
+        let four = &q.entries[1];
+        assert_eq!(four.candidates, ["fault-tolerance", "tokio", "c"]);
+        let cur = &q.entries[2];
         assert_eq!(cur.key, "h1");
-        assert_eq!(cur.note, "a.md");
         assert_eq!(cur.title.as_deref(), Some("A"));
         assert_eq!(cur.description.as_deref(), Some("About A"));
-        assert_eq!(cur.candidates.technologies, ["Tokio"]);
+        assert_eq!(cur.candidates, ["x", "tokio"]);
     }
 
     #[test]
     fn same_hash_last_line_wins() {
-        let second = CURRENT.replace(r#""tags":["x"]"#, r#""tags":["z"]"#);
+        let second = CURRENT.replace(r#"["x","tokio"]"#, r#"["z"]"#);
         let other = CURRENT.replace("h1", "h2");
         let q = ReviewQueue::parse(&format!("{CURRENT}\n{other}\n{second}\n"), &vocab());
         assert_eq!(q.superseded, 1);
         assert_eq!(q.entries.len(), 2);
         // The replaced document moves to the position of its last line.
         assert_eq!(q.entries[0].key, "h2");
-        assert_eq!(q.entries[1].candidates.tags, ["z"]);
+        assert_eq!(q.entries[1].candidates, ["z"]);
     }
 
     #[test]
     fn bad_line_reported_and_skipped() {
         let q = ReviewQueue::parse(
-            &format!("{CURRENT}\nnot json\n{{\"timestamp\":\"t\"}}\n"),
+            &format!(
+                "{CURRENT}\nnot json\n{{\"timestamp\":\"t\"}}\n{{\"source_hash\":\"h\",\"candidates\":5}}\n"
+            ),
             &vocab(),
         );
-        assert_eq!(q.bad_lines, [2, 3]);
+        assert_eq!(q.bad_lines, [2, 3, 4]);
         assert_eq!(q.entries.len(), 1);
-        assert_eq!(q.lines, 3);
+        assert_eq!(q.lines, 4);
     }
 
     #[test]
@@ -192,18 +222,15 @@ mod tests {
 
     #[test]
     fn known_now_candidates_dropped() {
-        // "SQLite (sqlite3)" is known now (alias sqlite3 / canonical with suffix).
-        let sqlite_only =
-            r#"{"source_hash":"h3","note":"s.md","candidates":{"technologies":["sqlite"]}}"#;
-        let q = ReviewQueue::parse(&format!("{LEGACY}\n{sqlite_only}\n"), &vocab());
+        let sqlite_only = r#"{"source_hash":"h3","note":"s.md","candidates":["SQLite"]}"#;
+        let q = ReviewQueue::parse(&format!("{CURRENT}\n{sqlite_only}\n"), &vocab());
         assert_eq!(q.entries.len(), 1, "{:?}", q.entries);
-        assert_eq!(q.entries[0].candidates.technologies, Vec::<String>::new());
-        assert_eq!(q.entries[0].candidates.tags, ["y"]);
+        assert_eq!(q.entries[0].key, "h1");
     }
 
     #[test]
     fn blank_title_is_none_and_whitespace_collapsed() {
-        let line = r#"{"source_hash":"h","note":"n.md","title":"  ","description":"line1\n  line2\tend ","candidates":{"tags":["x"]}}"#;
+        let line = r#"{"source_hash":"h","note":"n.md","title":"  ","description":"line1\n  line2\tend ","candidates":["x"]}"#;
         let q = ReviewQueue::parse(line, &vocab());
         assert_eq!(q.entries[0].title, None);
         assert_eq!(q.entries[0].description.as_deref(), Some("line1 line2 end"));

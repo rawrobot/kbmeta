@@ -2,18 +2,18 @@
 //! a `run()` method containing its logic. `main` only parses the CLI and
 //! dispatches, so adding a command means a new file here plus one enum variant.
 
-mod audit;
 mod config;
 mod ingest;
 mod prepare;
 mod run;
+mod search;
 mod tag_audit;
 
-pub use audit::Audit;
 pub use config::ShowConfig;
 pub use ingest::Ingest;
 pub use prepare::Prepare;
 pub use run::Run;
+pub use search::Search;
 pub use tag_audit::TagAudit;
 
 use crate::config::ConfigFile;
@@ -23,7 +23,7 @@ use clap::Subcommand;
 
 #[derive(Subcommand)]
 pub enum Command {
-    /// Print compact vocab prompt or dynamic JSON Schema for a Markdown file
+    /// Print the JSON Schema sent to the LLM
     Prepare(Prepare),
 
     /// Normalize an existing LLM JSON response and write staged Markdown + YAML frontmatter
@@ -32,8 +32,8 @@ pub enum Command {
     /// Process a single Markdown file or an entire input folder via llama-server
     Run(Run),
 
-    /// Scan KB directory for frequent new terms and near-duplicate aliases
-    Audit(Audit),
+    /// Find notes by tags: "+required -excluded optional"
+    Search(Search),
 
     /// Build a request asking a powerful LLM for vocabulary advice on the
     /// candidates in the review queue
@@ -49,10 +49,10 @@ impl Command {
     /// with the settings file each command falls back to for missing flags.
     pub fn run(self, vocab: VocabFile, cfg: &ConfigFile) -> Result<()> {
         match self {
-            Command::Prepare(cmd) => cmd.run(vocab, cfg),
+            Command::Prepare(cmd) => cmd.run(cfg),
             Command::Ingest(cmd) => cmd.run(vocab, cfg),
             Command::Run(cmd) => cmd.run(vocab, cfg),
-            Command::Audit(cmd) => cmd.run(vocab, cfg),
+            Command::Search(cmd) => cmd.run(vocab, cfg),
             Command::TagAudit(cmd) => cmd.run(vocab, cfg),
             Command::Config(cmd) => cmd.run(cfg),
         }

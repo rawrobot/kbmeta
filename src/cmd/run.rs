@@ -78,13 +78,6 @@ pub struct Run {
     #[arg(long)]
     max_chars: Option<usize>,
 
-    /// Also send the vocabulary as a spelling hint in the system prompt. Off by
-    /// default: small models tend to copy its lists instead of describing the
-    /// document; spellings are mapped to the vocabulary in code either way
-    /// [config: run.vocab_hint]
-    #[arg(long)]
-    vocab_hint: bool,
-
     /// Switch off thinking of hybrid reasoning models like Qwen3 (much faster);
     /// sends enable_thinking=false in both mistral.rs and llama.cpp spelling
     /// [config: llm.no_think]
@@ -109,7 +102,6 @@ pub struct RunSettings {
     pub force: bool,
     pub dump_requests: bool,
     pub max_chars: usize,
-    pub vocab_hint: bool,
     pub no_think: bool,
 }
 
@@ -162,7 +154,6 @@ impl Run {
                 false,
             ),
             max_chars: pick(self.max_chars, cfg.run.max_chars, defaults::RUN_MAX_CHARS),
-            vocab_hint: pick(self.vocab_hint.then_some(true), cfg.run.vocab_hint, false),
             no_think: pick(self.no_think.then_some(true), cfg.llm.no_think, false),
         }
     }
@@ -189,7 +180,7 @@ impl RunSettings {
     pub fn run(self, vocab: VocabFile) -> Result<()> {
         let base_prompt = fs::read_to_string(&self.prompt)
             .with_context(|| format!("Failed to read {:?}", self.prompt))?;
-        let schema = vocab.load_llm_schema(&self.schema)?;
+        let schema = VocabFile::load_llm_schema(&self.schema)?;
         let timeout = self.response_timeout();
         let llama = LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?
             .with_no_think(self.no_think);
@@ -212,8 +203,7 @@ impl RunSettings {
         }
 
         let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force)
-            .with_digest(Digest::new(self.max_chars))
-            .with_vocab_hint(self.vocab_hint);
+            .with_digest(Digest::new(self.max_chars));
         if self.dump_requests {
             // Dumps go next to the staged notes. `Stage::open` ignores them
             // (no `source_hash`), and `collect_markdown` never reads the
@@ -349,7 +339,7 @@ mod tests {
     fn config_values_used_when_no_flags() {
         let cfg = ConfigFile::parse(
             "[llm]\nendpoint = \"http://h:1\"\nmodel = \"m\"\nno_think = true\n\
-             [run]\nmax_chars = 4000\nvocab_hint = true\n[paths]\nstage = \"st\"\n",
+             [run]\nmax_chars = 4000\n[paths]\nstage = \"st\"\n",
             Path::new(""),
         )
         .unwrap();
@@ -359,7 +349,6 @@ mod tests {
         }
         assert_eq!(s.model, "m");
         assert!(s.no_think);
-        assert!(s.vocab_hint);
         assert_eq!(s.max_chars, 4000);
         assert_eq!(s.stage_dir, PathBuf::from("st"));
     }
@@ -372,7 +361,7 @@ mod tests {
              api_key_env = \"PATH\"\n\
              [paths]\nschema = \"s.yaml\"\nprompt = \"p.md\"\nstage = \"st\"\n\
              queue = \"q.jsonl\"\narchive = \"ar\"\n\
-             [run]\nmax_chars = 4000\nvocab_hint = true\ndump_requests = true\n",
+             [run]\nmax_chars = 4000\ndump_requests = true\n",
             Path::new("/kb"),
         )
         .unwrap();
@@ -387,7 +376,7 @@ mod tests {
             assert_eq!(s.api_key, std::env::var("PATH").ok());
         }
         assert_eq!(s.model, "m");
-        assert!(s.no_think && s.vocab_hint && s.dump_requests);
+        assert!(s.no_think && s.dump_requests);
         assert_eq!(s.schema, PathBuf::from("/kb/s.yaml"));
         assert_eq!(s.prompt, PathBuf::from("/kb/p.md"));
         assert_eq!(s.stage_dir, PathBuf::from("/kb/st"));
@@ -421,7 +410,7 @@ mod tests {
         assert_eq!(s.stage_dir, PathBuf::from("./stage"));
         assert_eq!(s.new_terms_queue, PathBuf::from("./stage/new_terms.jsonl"));
         assert_eq!(s.archive_dir, None);
-        assert!(!s.no_think && !s.vocab_hint && !s.dump_requests);
+        assert!(!s.no_think && !s.dump_requests);
     }
 
     #[test]

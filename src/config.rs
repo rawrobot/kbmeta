@@ -86,7 +86,6 @@ pub struct PathsSection {
 #[serde(deny_unknown_fields)]
 pub struct RunSection {
     pub max_chars: Option<usize>,
-    pub vocab_hint: Option<bool>,
     pub dump_requests: Option<bool>,
 }
 
@@ -275,12 +274,6 @@ impl ConfigFile {
                 Some(defaults::RUN_MAX_CHARS.to_string()),
             ),
             one(
-                "run.vocab_hint",
-                None,
-                self.run.vocab_hint.map(|v| v.to_string()),
-                Some("false".into()),
-            ),
-            one(
                 "run.dump_requests",
                 None,
                 self.run.dump_requests.map(|v| v.to_string()),
@@ -329,7 +322,6 @@ queue = "q.jsonl"
 archive = "/abs/arch"
 [run]
 max_chars = 4000
-vocab_hint = true
 dump_requests = false
 [tag_audit]
 max_chars = 9000
@@ -350,7 +342,6 @@ output = "out.md"
         assert_eq!(c.paths.prompt, Some(PathBuf::from("/kb/p.md")));
         assert_eq!(c.paths.queue, Some(PathBuf::from("/kb/q.jsonl")));
         assert_eq!(c.run.max_chars, Some(4000));
-        assert_eq!(c.run.vocab_hint, Some(true));
         assert_eq!(c.run.dump_requests, Some(false));
         assert_eq!(c.tag_audit.max_chars, Some(9000));
         assert_eq!(c.tag_audit.prompt, Some(PathBuf::from("/kb/tp.md")));

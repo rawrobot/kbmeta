@@ -42,9 +42,7 @@ use std::collections::HashSet;
 /// URLs removed once. Build one per document and query it many times.
 #[derive(Debug, Clone)]
 pub struct MentionText {
-    /// The document with links removed, original case: for [`MentionText::spelling`].
-    clean: String,
-    /// `clean`, lowercased: for whole-word lookups.
+    /// The document with links removed, lowercased: for whole-word lookups.
     lower: String,
     /// Lowercased languages named in code fence info strings
     /// (```` ```rust ```` -> `rust`). See [`MentionText::has_code_block`].
@@ -53,57 +51,10 @@ pub struct MentionText {
 
 impl MentionText {
     pub fn new(document: &str) -> Self {
-        let clean = strip_bare_domains(&strip_urls(document));
         Self {
             code_languages: fence_languages(&document.to_lowercase()),
-            lower: clean.to_lowercase(),
-            clean,
+            lower: strip_bare_domains(&strip_urls(document)).to_lowercase(),
         }
-    }
-
-    /// How the document itself spells `term`: the most frequent
-    /// whole-word occurrence, compared ignoring ASCII case (ties: the first
-    /// one seen). `None` if the term does not occur. Links are ignored, so
-    /// `github.com/tokio-rs/tokio` does not vote for `tokio`.
-    ///
-    /// Used for technology candidates: the model often lowercases names
-    /// (`tokio`, `grpc`), while the document uses the official casing
-    /// (`Tokio`, `gRPC`), which is what the review should see. Only ASCII
-    /// case differences are matched; a non-ASCII term found only in another
-    /// case gives `None`, and the caller keeps the model's spelling.
-    pub fn spelling(&self, term: &str) -> Option<String> {
-        let term = term.trim();
-        if term.is_empty() {
-            return None;
-        }
-        let text = &self.clean;
-        let mut counts: Vec<(&str, usize)> = Vec::new();
-        for (start, _) in text.char_indices() {
-            let end = start + term.len();
-            if end > text.len() || !text.is_char_boundary(end) {
-                continue;
-            }
-            let found = &text[start..end];
-            if !found.eq_ignore_ascii_case(term) {
-                continue;
-            }
-            let before = text[..start].chars().next_back();
-            let after = text[end..].chars().next();
-            if before.is_some_and(is_word_char) || after.is_some_and(is_word_char) {
-                continue;
-            }
-            match counts.iter_mut().find(|(s, _)| *s == found) {
-                Some((_, n)) => *n += 1,
-                None => counts.push((found, 1)),
-            }
-        }
-        // `max_by_key` returns the last maximum; reverse so ties go to the
-        // first spelling seen.
-        counts
-            .iter()
-            .rev()
-            .max_by_key(|(_, n)| *n)
-            .map(|(s, _)| s.to_string())
     }
 
     /// True if the document has a fenced code block whose info string names
@@ -112,8 +63,8 @@ impl MentionText {
     ///
     /// Stronger evidence than a mention: an article can talk about Tokio or
     /// gRPC without either being a language, but a code block marked
-    /// `erlang` means Erlang code is shown. Used to accept *unknown*
-    /// languages (see `Guard::CodeLanguage`).
+    /// `erlang` means Erlang code is shown. Evidence for known languages
+    /// (see `CompiledVocab::classify`).
     pub fn has_code_block(&self, language: &str) -> bool {
         self.code_languages
             .contains(language.trim().to_lowercase().as_str())
@@ -297,18 +248,6 @@ mod tests {
         assert!(!t.has_code_block("fake")); // inline, not a fence line
         assert!(!t.has_code_block("plain")); // inside a block, not an info string
         assert!(!t.has_code_block(""));
-    }
-
-    #[test]
-    fn spelling_is_the_most_frequent_document_form() {
-        let t = MentionText::new(
-            "See https://github.com/tokio-rs/tokio and github.com/tokio-rs/x. \
-             We use Tokio. tokio is fast. Tokio again. TokioX is different.",
-        );
-        assert_eq!(t.spelling("tokio").as_deref(), Some("Tokio"));
-        assert_eq!(t.spelling("TOKIO").as_deref(), Some("Tokio"));
-        assert_eq!(t.spelling("kafka"), None);
-        assert_eq!(t.spelling(" "), None);
     }
 
     #[test]

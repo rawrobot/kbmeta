@@ -6,7 +6,7 @@
 //! batch does not produce `foo_2.md`, `foo_3.md`... duplicates.
 
 use crate::mention::MentionText;
-use crate::vocab::{CandidateStyle, CompiledVocab, Guard};
+use crate::vocab::CompiledVocab;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -39,63 +39,11 @@ pub struct NewTerms {
     pub technologies: Vec<String>,
 }
 
-/// Terms the vocabulary does not know yet, per field: the input for the
-/// periodic vocabulary review. Written to the note's `candidates:` and to the
-/// review queue.
-///
-/// Empty fields are left out of the note (`skip_serializing_if`), so a note
-/// shows only what was actually found. The queue serializes all four fields
-/// through [`Candidates::queue_json`], so every queue line has the same shape.
-///
-/// Also deserialized: the tag audit reads queue lines back (missing fields
-/// default to empty).
-#[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq, Eq)]
-pub struct Candidates {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub topics: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub technologies: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub languages: Vec<String>,
-}
+/// Most tags kept on a note (matches `maxItems` in the shipped schema).
+const MAX_TAGS: usize = 10;
 
-impl Candidates {
-    pub fn is_empty(&self) -> bool {
-        self.tags.is_empty()
-            && self.topics.is_empty()
-            && self.technologies.is_empty()
-            && self.languages.is_empty()
-    }
-
-    /// Remove every candidate the vocabulary knows in any field (see
-    /// [`CompiledVocab::knows`]).
-    pub fn drop_known(&mut self, vocab: &CompiledVocab) {
-        for field in [
-            &mut self.tags,
-            &mut self.topics,
-            &mut self.technologies,
-            &mut self.languages,
-        ] {
-            field.retain(|term| !vocab.knows(term));
-        }
-    }
-
-    /// All four fields, empty ones included, for the fixed-shape queue line.
-    fn queue_json(&self) -> serde_json::Value {
-        serde_json::json!({
-            "tags": self.tags,
-            "topics": self.topics,
-            "technologies": self.technologies,
-            "languages": self.languages,
-        })
-    }
-}
-
-/// Most candidates kept per field. The main fields have their own, smaller
-/// caps (5/3/6/3, matching the schema); candidates get more room because they
-/// are for review, but still a cap, so one chatty reply can't flood the queue.
+/// Most candidates kept per note: room for review, but still a cap, so one
+/// chatty reply can't flood the queue.
 const MAX_CANDIDATES: usize = 8;
 
 /// The JSON object the LLM returns (shape defined by `schema.yaml`).
@@ -106,14 +54,16 @@ struct LlmResponse {
     description: String,
     #[serde(default)]
     tags: Vec<String>,
+    filename: String,
+    /// Replies saved with the old four-field schema still `ingest`: their
+    /// `topics`, `technologies`, `languages` and `new_terms` values are
+    /// merged into the tags (see [`LlmResponse::all_tags`]).
     #[serde(default)]
     topics: Vec<String>,
     #[serde(default)]
     technologies: Vec<String>,
     #[serde(default)]
     languages: Vec<String>,
-    filename: String,
-    /// Only in replies from older schemas; see [`NewTerms`].
     #[serde(default)]
     new_terms: NewTerms,
 }
@@ -131,6 +81,25 @@ impl LlmResponse {
             .trim();
         serde_json::from_str(clean).context("Invalid LLM JSON")
     }
+
+    /// Every tag the reply proposes, in order: `tags` first, then the
+    /// values of the old four-field schema.
+    fn all_tags(&self) -> Vec<String> {
+        let n = &self.new_terms;
+        [
+            &self.tags,
+            &self.topics,
+            &self.technologies,
+            &self.languages,
+            &n.tags,
+            &n.topics,
+            &n.technologies,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+    }
 }
 
 /// YAML frontmatter written at the top of every staged note. Field order
@@ -147,12 +116,9 @@ struct Frontmatter {
     /// that are already staged.
     source_hash: String,
     tags: Vec<String>,
-    topics: Vec<String>,
-    technologies: Vec<String>,
-    languages: Vec<String>,
     /// Unknown terms awaiting vocabulary review. Left out when empty.
-    #[serde(skip_serializing_if = "Candidates::is_empty")]
-    candidates: Candidates,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    candidates: Vec<String>,
 }
 
 /// The only frontmatter field `Stage::open` needs from existing notes. Every
@@ -240,56 +206,16 @@ impl Stage {
     ) -> Result<PathBuf> {
         let parsed = LlmResponse::parse(raw_json)?;
 
-        // The model described the document freely; here the code decides
-        // what is known (canonical name, main field) and what is a candidate
-        // (note's `candidates:` + review queue). Old replies may still carry
-        // a `new_terms` block: its terms simply join the lists.
-        //
-        // Technologies must be mentioned in the document (whole word, URLs
-        // ignored); languages must be mentioned if known, and have a code
-        // block if unknown. That drops invented values. Tags and topics are
-        // abstract and not checked. See `Guard`.
-        let mentions = MentionText::new(original_md);
-        let joined = |main: &[String], legacy: &[String]| -> Vec<String> {
-            main.iter().chain(legacy).cloned().collect()
-        };
-        let tags = vocab.tags.classify(
-            &joined(&parsed.tags, &parsed.new_terms.tags),
-            5,
+        // The model describes, the code classifies: each proposed tag is
+        // either known (canonical tag on the note) or a candidate (note's
+        // `candidates:` + review queue). Known tools and languages need
+        // evidence in the document (see `CompiledVocab::classify`).
+        let tags = vocab.classify(
+            &parsed.all_tags(),
+            &MentionText::new(original_md),
+            MAX_TAGS,
             MAX_CANDIDATES,
-            CandidateStyle::Kebab,
-            Guard::Off,
         );
-        let topics = vocab.topics.classify(
-            &joined(&parsed.topics, &parsed.new_terms.topics),
-            3,
-            MAX_CANDIDATES,
-            CandidateStyle::Kebab,
-            Guard::Off,
-        );
-        let technologies = vocab.technologies.classify(
-            &joined(&parsed.technologies, &parsed.new_terms.technologies),
-            6,
-            MAX_CANDIDATES,
-            CandidateStyle::AsIs,
-            Guard::Mentioned(&mentions),
-        );
-        let languages = vocab.languages.classify(
-            &parsed.languages,
-            3,
-            MAX_CANDIDATES,
-            CandidateStyle::Lower,
-            Guard::CodeLanguage(&mentions),
-        );
-        let mut candidates = Candidates {
-            tags: tags.candidates,
-            topics: topics.candidates,
-            technologies: technologies.candidates,
-            languages: languages.candidates,
-        };
-        // `classify` checks each field against its own vocab; a term known in
-        // another field is not new either.
-        candidates.drop_known(vocab);
 
         let hash = source_hash(original_md);
         let fm = Frontmatter {
@@ -300,10 +226,7 @@ impl Stage {
             generated: "agent",
             source_hash: hash.clone(),
             tags: tags.known,
-            topics: topics.known,
-            technologies: technologies.known,
-            languages: languages.known,
-            candidates,
+            candidates: tags.candidates,
         };
 
         // Any frontmatter the source already had is replaced by ours, not
@@ -355,14 +278,15 @@ impl Stage {
     /// ```json
     /// {"timestamp":"…","source_hash":"fnv1a64:…","note":"x.md",
     ///  "title":"…","description":"…",
-    ///  "candidates":{"tags":[…],"topics":[…],"technologies":[…],"languages":[…]}}
+    ///  "candidates":["actor-model","tokio"]}
     /// ```
     ///
     /// `title` and `description` tell the reviewing LLM what the document was
     /// about, even after the note was moved or deleted.
     ///
-    /// Lines written by older versions (`source_doc` + `new_terms`) stay in
-    /// the file; readers should accept both shapes.
+    /// Lines written by older versions (`candidates` as a per-field object,
+    /// or `source_doc` + `new_terms`) stay in the file; readers accept all
+    /// shapes.
     fn append_candidates(&self, q: QueueLine) -> Result<()> {
         if let Some(p) = self.queue_path.parent() {
             fs::create_dir_all(p)?;
@@ -373,7 +297,7 @@ impl Stage {
             "note": q.note,
             "title": q.title,
             "description": q.description,
-            "candidates": q.candidates.queue_json(),
+            "candidates": q.candidates,
         }))?;
         let mut f = fs::OpenOptions::new()
             .create(true)
@@ -392,7 +316,7 @@ struct QueueLine<'a> {
     note: &'a str,
     title: &'a str,
     description: &'a str,
-    candidates: &'a Candidates,
+    candidates: &'a [String],
 }
 
 /// `<dir>/<stem>.md`, or `<stem>_2.md`, `<stem>_3.md`... if taken.
@@ -497,17 +421,17 @@ mod tests {
     fn vocab() -> CompiledVocab {
         let v: VocabFile = serde_yaml::from_str(
             r#"
-topics:
-  - canonical: embedded-databases
-    aliases: [sqlite-storage]
-technologies:
-  - canonical: SQLite
-    aliases: [sqlite3]
 tags:
+  - canonical: embedded-databases
+    kind: topic
+    aliases: [sqlite-storage]
+  - canonical: sqlite
+    kind: tool
+    aliases: [SQLite, sqlite3]
   - canonical: version-control
     aliases: [github]
-languages:
   - canonical: rust
+    kind: language
     aliases: [cargo]
 "#,
         )
@@ -518,9 +442,7 @@ languages:
     /// Minimal valid LLM reply with the given filename and no new terms.
     fn reply(filename: &str) -> String {
         format!(
-            r#"{{"type":"Note","title":"T","description":"D","tags":[],"topics":[],
-                "technologies":[],"languages":[],"filename":"{filename}",
-                "new_terms":{{"tags":[],"topics":[],"technologies":[]}}}}"#
+            r#"{{"type":"Note","title":"T","description":"D","tags":[],"filename":"{filename}"}}"#
         )
     }
 
@@ -560,27 +482,24 @@ languages:
         let tmp = TempDir::new("cand");
         let mut stage = open(&tmp);
         let response = r#"{"type":"Reference","title":"Actors","description":"D",
-            "tags":["version-control","Message Passing"],
-            "topics":["Actor Model","embedded-databases"],
-            "technologies":["Tokio","SQLite","Kafka"],
-            "languages":["Rust","sql"],
+            "tags":["Version Control","Message Passing","SQLite","Rust","Kafka","Tokio"],
             "filename":"actors"}"#;
-        // Mentions Tokio and SQLite (not Kafka), has Rust code, no "sql" word.
+        // Mentions SQLite, has Rust code.
         let doc = "# Actors\nTokio tasks and an SQLite cache.\n```rust\nfn main() {}\n```\n";
 
         let out = stage.ingest(response, doc, &vocab()).unwrap();
 
         let fm = frontmatter(&out);
-        assert_eq!(yaml_list(&fm["tags"]), ["version-control"]);
-        assert_eq!(yaml_list(&fm["topics"]), ["embedded-databases"]);
-        assert_eq!(yaml_list(&fm["technologies"]), ["SQLite"]);
-        assert_eq!(yaml_list(&fm["languages"]), ["rust"]);
-        let cand = &fm["candidates"];
-        assert_eq!(yaml_list(&cand["tags"]), ["message-passing"]);
-        assert_eq!(yaml_list(&cand["topics"]), ["actor-model"]);
-        assert_eq!(yaml_list(&cand["technologies"]), ["Tokio"]);
-        // Empty fields are left out of the note.
-        assert!(cand.get("languages").is_none(), "{cand:?}");
+        assert_eq!(
+            yaml_list(&fm["tags"]),
+            ["version-control", "sqlite", "rust"]
+        );
+        assert_eq!(
+            yaml_list(&fm["candidates"]),
+            ["message-passing", "kafka", "tokio"]
+        );
+        // Only tags: no old fields.
+        assert!(fm.get("topics").is_none() && fm.get("technologies").is_none());
 
         let lines = queue_lines(&tmp);
         assert_eq!(lines.len(), 1);
@@ -591,40 +510,24 @@ languages:
         assert_eq!(line["title"], "Actors");
         assert_eq!(line["description"], "D");
         assert_eq!(
-            line["candidates"]["topics"],
-            serde_json::json!(["actor-model"])
+            line["candidates"],
+            serde_json::json!(["message-passing", "kafka", "tokio"])
         );
-        assert_eq!(
-            line["candidates"]["technologies"],
-            serde_json::json!(["Tokio"])
-        );
-        // The queue line always has all four arrays, empty ones too.
-        assert_eq!(line["candidates"]["languages"], serde_json::json!([]));
         // No paths, no legacy keys.
         assert!(line.get("source_doc").is_none());
         assert!(line.get("new_terms").is_none());
     }
 
     #[test]
-    fn term_known_in_another_field_is_never_a_candidate() {
-        // Real run: topic `concurrency` (a known tag), technology `rust` (a
-        // known language), tag `sqlite3` (alias of the technology SQLite).
-        let tmp = TempDir::new("crossfield");
+    fn unmentioned_known_tool_is_dropped() {
+        let tmp = TempDir::new("guard");
         let mut stage = open(&tmp);
         let response = r#"{"type":"Note","title":"T","description":"D",
-            "tags":["sqlite3","Embedded Databases","wal"],
-            "topics":["GitHub","wal"],
-            "technologies":["Rust","Tokio"],
-            "languages":[],"filename":"cross"}"#;
-        let doc = "Rust with Tokio and sqlite3 on GitHub.";
-
-        let out = stage.ingest(response, doc, &vocab()).unwrap();
-
+            "tags":["sqlite","rust"],"filename":"g"}"#;
+        let out = stage.ingest(response, "about postgres", &vocab()).unwrap();
         let fm = frontmatter(&out);
-        let cand = &fm["candidates"];
-        assert_eq!(yaml_list(&cand["tags"]), ["wal"]);
-        assert_eq!(yaml_list(&cand["topics"]), ["wal"]);
-        assert_eq!(yaml_list(&cand["technologies"]), ["Tokio"]);
+        assert!(yaml_list(&fm["tags"]).is_empty(), "{fm:?}");
+        assert!(fm.get("candidates").is_none());
     }
 
     #[test]
@@ -632,8 +535,7 @@ languages:
         let tmp = TempDir::new("nocand");
         let mut stage = open(&tmp);
         let response = r#"{"type":"Note","title":"T","description":"D",
-            "tags":["github"],"topics":[],"technologies":["sqlite3"],
-            "languages":[],"filename":"plain"}"#;
+            "tags":["github","sqlite3"],"filename":"plain"}"#;
 
         let out = stage.ingest(response, "uses sqlite3", &vocab()).unwrap();
 
@@ -649,37 +551,35 @@ languages:
         let tmp = TempDir::new("restage");
         let mut stage = open(&tmp);
         let with = r#"{"type":"Note","title":"T","description":"D",
-            "tags":["brand-new"],"topics":[],"technologies":[],
-            "languages":[],"filename":"doc"}"#;
+            "tags":["brand-new"],"filename":"doc"}"#;
         let without = r#"{"type":"Note","title":"T","description":"D",
-            "tags":["github"],"topics":[],"technologies":[],
-            "languages":[],"filename":"doc"}"#;
+            "tags":["github"],"filename":"doc"}"#;
         stage.ingest(with, "body", &vocab()).unwrap();
         stage.ingest(without, "body", &vocab()).unwrap();
 
         let lines = queue_lines(&tmp);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["source_hash"], source_hash("body"));
-        assert_eq!(lines[1]["candidates"]["tags"], serde_json::json!([]));
+        assert_eq!(lines[1]["candidates"], serde_json::json!([]));
     }
 
     #[test]
-    fn legacy_new_terms_reply_still_parses_and_feeds_candidates() {
+    fn old_four_field_reply_is_merged_into_tags() {
         let tmp = TempDir::new("legacy");
         let mut stage = open(&tmp);
         let response = r#"{"type":"Note","title":"T","description":"D",
-            "tags":[],"topics":["sqlite-storage"],"technologies":[],"languages":[],
-            "filename":"legacy",
+            "tags":["github"],"topics":["sqlite-storage"],"technologies":["Tokio"],
+            "languages":["Rust"],"filename":"legacy",
             "new_terms":{"tags":[],"topics":["backup-strategies"],"technologies":[]}}"#;
 
-        let out = stage.ingest(response, "body", &vocab()).unwrap();
+        let out = stage.ingest(response, "Tokio and cargo", &vocab()).unwrap();
 
         let fm = frontmatter(&out);
-        assert_eq!(yaml_list(&fm["topics"]), ["embedded-databases"]);
         assert_eq!(
-            yaml_list(&fm["candidates"]["topics"]),
-            ["backup-strategies"]
+            yaml_list(&fm["tags"]),
+            ["version-control", "embedded-databases", "rust"]
         );
+        assert_eq!(yaml_list(&fm["candidates"]), ["tokio", "backup-strategies"]);
     }
 
     #[test]
@@ -687,7 +587,7 @@ languages:
         let tmp = TempDir::new("collide");
         let mut stage = open(&tmp);
         let with_new_tag = r#"{"type":"Note","title":"T","description":"D","tags":["x-new"],
-            "topics":[],"technologies":[],"languages":[],"filename":"same"}"#;
+            "filename":"same"}"#;
 
         stage.ingest(&reply("same"), "doc one", &vocab()).unwrap();
         let second = stage.ingest(with_new_tag, "doc two", &vocab()).unwrap();

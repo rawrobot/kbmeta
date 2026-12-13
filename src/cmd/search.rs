@@ -1,0 +1,91 @@
+//! `search`: find notes by tags, e.g. `okf-meta search "+shell linux -windows" ~/kb`.
+
+use crate::config::ConfigFile;
+use crate::search::{Query, search};
+use crate::vocab::VocabFile;
+use anyhow::{Result, bail};
+use clap::Args;
+use std::io::{self, Write};
+use std::path::PathBuf;
+
+#[derive(Args)]
+pub struct Search {
+    /// Tags to look for: `+tag` required, `-tag` excluded, bare tags rank
+    /// results (with no `+tag`, at least one bare tag must match).
+    /// Synonyms from the vocabulary work: `bash` finds `shell`.
+    query: String,
+
+    /// Folders to search recursively [default: .]
+    dirs: Vec<PathBuf>,
+}
+
+impl Search {
+    pub fn run(self, vocab: VocabFile, _cfg: &ConfigFile) -> Result<()> {
+        self.execute(&vocab, &mut io::stdout())
+    }
+
+    /// Print one line per hit, `path — title  [tags]`, then a count line.
+    fn execute(self, vocab: &VocabFile, out: &mut dyn Write) -> Result<()> {
+        let compiled = vocab.compile();
+        let query = Query::parse(&self.query, &compiled);
+        if query.is_empty() {
+            bail!("Empty query: give tags like \"+shell linux -windows\"");
+        }
+        let dirs = if self.dirs.is_empty() {
+            vec![PathBuf::from(".")]
+        } else {
+            self.dirs
+        };
+        let result = search(&query, &dirs, &compiled);
+        for hit in &result.hits {
+            let title = hit.title.as_deref().unwrap_or("(no title)");
+            writeln!(
+                out,
+                "{} — {}  [{}]",
+                hit.path.display(),
+                title,
+                hit.tags.join(", ")
+            )?;
+        }
+        writeln!(
+            out,
+            "{} of {} notes matched",
+            result.hits.len(),
+            result.scanned
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_util::TempDir;
+
+    #[test]
+    fn prints_hits_and_count() {
+        let tmp = TempDir::new("search-cmd");
+        tmp.write("n.md", "---\ntitle: Note\ntags: [bash]\n---\n");
+        tmp.write("m.md", "---\ntitle: Other\ntags: [go]\n---\n");
+        let vocab: VocabFile =
+            serde_yaml::from_str("tags:\n  - canonical: shell\n    aliases: [bash]\n").unwrap();
+        let cmd = Search {
+            query: "+shell".into(),
+            dirs: vec![tmp.path().into()],
+        };
+        let mut out = Vec::new();
+        cmd.execute(&vocab, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("n.md — Note  [shell]"), "{out}");
+        assert!(out.ends_with("1 of 2 notes matched\n"), "{out}");
+    }
+
+    #[test]
+    fn empty_query_is_an_error() {
+        let cmd = Search {
+            query: " + - ".into(),
+            dirs: vec![],
+        };
+        assert!(cmd.execute(&VocabFile::default(), &mut Vec::new()).is_err());
+    }
+}
