@@ -17,9 +17,22 @@ Rules:
   mean the same thing: one `add` with the others as `aliases`
   (`systemd` with alias `systemd-service`), or an `alias` to an existing
   entry. Look for plurals, abbreviations and narrower spellings.
-- `add` a tag only if it is likely to be reused for other documents. A tag
-  used by one document only is usually `skip` unless it is clearly a lasting
-  concept or a well-known tool.
+- `add` a tag only if two or more documents use it (`term:2` or more), or
+  it is a well-known named tool, language or standard (`systemd`, `ssh`,
+  `json`). Any other candidate used by one document is `skip`, however
+  sensible it sounds (`resume-building`, `log-analysis`): it stays a
+  candidate and is reviewed again when more documents use it.
+- A canonical tag names the thing itself: the base product or concept name
+  without suffixes like `-daemon`, `-cli`, `-tool`, `-service`, `-lib`
+  (`rauc` with alias `rauc-daemon`, not `rauc-daemon`). The canonical may be
+  a name no document used yet; then list the candidates as its aliases.
+- Before deciding a term on its own, check whether it is a narrower
+  spelling of another candidate or entry and `alias` it instead
+  (`automated-deployment` to `ci-cd`, `manual-boot` to `boot-order`).
+- Be consistent with kinds: operating systems and broad platforms
+  (`linux`, `unix`, `windows`) are `topic`; data formats (`json`, `pdf`)
+  are `tool` only if a specific program is meant, otherwise `topic`.
+- List all `add` lines first, then `alias`, then `reject`, then `skip`.
 - Tags are lowercase-kebab-case (`fault-tolerance`, `cpp`, `grpc`).
 - Give every `add` a `kind`: `tool` (named tool, library, product,
   platform), `language` (programming or markup language), `topic` (broad
