@@ -125,6 +125,75 @@ impl VocabFile {
         })
     }
 
+    /// Write [`VocabFile::render`] to `path` atomically: a temp file next to
+    /// it, then a rename, so a crash never leaves half a vocabulary.
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = std::path::PathBuf::from(tmp);
+        fs::write(&tmp, self.render()).with_context(|| format!("Failed to write {:?}", tmp))?;
+        fs::rename(&tmp, path).with_context(|| format!("Failed to replace {:?}", path))
+    }
+
+    /// The whole file in its one fixed layout.
+    ///
+    /// * A fixed header comment (comments of a hand-edited file are not
+    ///   kept: the data model has no place for them).
+    /// * `tags:` grouped by kind in [`Kind::ALL`] order, entries without a
+    ///   kind last, a blank line between groups; within a group entries
+    ///   keep their order. Fields in order canonical, kind, note, aliases.
+    /// * `rejected:` sorted by term, omitted when empty.
+    ///
+    /// Every scalar is quoted by serde_yaml where needed, so
+    /// `serde_yaml::from_str(&v.render())` gives back the same data (up to
+    /// the grouping and sorting above).
+    pub fn render(&self) -> String {
+        let mut out = String::from(HEADER);
+        out.push_str("tags:\n");
+        let groups = Kind::ALL.iter().map(|k| Some(*k)).chain([None]);
+        let mut first = true;
+        for kind in groups {
+            let members: Vec<&VocabEntry> = self.tags.iter().filter(|e| e.kind == kind).collect();
+            if members.is_empty() {
+                continue;
+            }
+            if !first {
+                out.push('\n');
+            }
+            first = false;
+            for e in members {
+                out.push_str(&format!(
+                    "  - canonical: {}\n",
+                    yaml_scalar(&e.canonical, false)
+                ));
+                if let Some(k) = e.kind {
+                    out.push_str(&format!("    kind: {}\n", k.as_str()));
+                }
+                if let Some(note) = &e.note {
+                    out.push_str(&format!("    note: {}\n", yaml_scalar(note, false)));
+                }
+                if !e.aliases.is_empty() {
+                    let list: Vec<String> =
+                        e.aliases.iter().map(|a| yaml_scalar(a, true)).collect();
+                    out.push_str(&format!("    aliases: [{}]\n", list.join(", ")));
+                }
+            }
+        }
+        if !self.rejected.is_empty() {
+            let mut rejected: Vec<&Rejected> = self.rejected.iter().collect();
+            rejected.sort_by(|a, b| a.term.cmp(&b.term));
+            out.push_str("\nrejected:\n");
+            for r in rejected {
+                out.push_str(&format!(
+                    "  - {{term: {}, reason: {}}}\n",
+                    yaml_scalar(&r.term, true),
+                    yaml_scalar(&r.reason, true)
+                ));
+            }
+        }
+        out
+    }
+
     /// Build the lookup used to classify tags and resolve search terms.
     pub fn compile(&self) -> CompiledVocab {
         CompiledVocab::new(self)
@@ -137,6 +206,33 @@ impl VocabFile {
             .with_context(|| format!("Failed to read schema template {:?}", template_path))?;
         serde_yaml::from_str(&raw)
             .with_context(|| format!("Invalid schema template {:?}", template_path))
+    }
+}
+
+/// Header comment of a rendered `vocab.yaml`.
+const HEADER: &str = "\
+# Controlled tags. `canonical` is the tag written to notes (lowercase slug);
+# `aliases` are any other spellings the model or a search may use.
+# `kind` (tool | language | topic | concept) is internal: a known tool must
+# be mentioned in the document, a known language mentioned or used in code.
+# `rejected` terms never become candidates again (set by vocab-apply).
+# This file is rewritten by vocab-apply: comments other than this are lost.
+";
+
+/// One YAML scalar, quoted by serde_yaml when plain style would change its
+/// meaning (`yes`, `1`, `a: b`, `# x`). Inside a flow collection (`flow`)
+/// the flow indicators `,[]{}` also need quoting, which block-style serde
+/// output does not do, and multi-line text would come out as a block
+/// scalar; such values are written as a JSON string, which is a valid YAML
+/// double-quoted scalar.
+fn yaml_scalar(s: &str, flow: bool) -> String {
+    let plain = serde_yaml::to_string(s).unwrap_or_default();
+    let plain = plain.trim_end_matches('\n');
+    let quoted = plain.starts_with('\'') || plain.starts_with('"');
+    if !plain.contains('\n') && (quoted || !(flow && s.contains([',', '[', ']', '{', '}']))) {
+        plain.to_string()
+    } else {
+        serde_json::to_string(s).unwrap_or_default()
     }
 }
 
@@ -514,6 +610,105 @@ tags:
         let c = v.classify(&strings(&["component", "x"]), &MentionText::new("t"), 5, 5);
         assert!(c.known.is_empty());
         assert_eq!(c.candidates, ["x"]);
+    }
+
+    fn entry(canonical: &str, kind: Option<Kind>, aliases: &[&str]) -> VocabEntry {
+        VocabEntry {
+            canonical: canonical.into(),
+            aliases: strings(aliases),
+            kind,
+            note: None,
+        }
+    }
+
+    fn rejected(term: &str) -> Rejected {
+        Rejected {
+            term: term.into(),
+            reason: "generic".into(),
+        }
+    }
+
+    #[test]
+    fn render_round_trips() {
+        let mut topic = entry("embedded-databases", Some(Kind::Topic), &[]);
+        topic.note = Some("Local: SQLite # DuckDB, \"quoted\"\nsecond 'line'".into());
+        let v = VocabFile {
+            tags: vec![
+                entry("rust", Some(Kind::Language), &["rs", "cargo"]),
+                topic,
+                entry(
+                    "sqlite",
+                    Some(Kind::Tool),
+                    &["SQLite", "a, b", "[x]", "yes", "1"],
+                ),
+                entry("concurrency", Some(Kind::Concept), &["async"]),
+                entry("version-control", None, &["git"]),
+            ],
+            rejected: vec![rejected("catch-unwind"), rejected("component")],
+        };
+        let text = v.render();
+        let back: VocabFile = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(back, v, "{text}");
+    }
+
+    #[test]
+    fn render_groups_by_kind() {
+        let v = VocabFile {
+            tags: vec![
+                entry("sqlite", Some(Kind::Tool), &[]),
+                entry("rust", Some(Kind::Language), &[]),
+            ],
+            rejected: vec![],
+        };
+        let text = v.render();
+        assert!(text.starts_with("# Controlled tags."), "{text}");
+        let rust = text.find("canonical: rust").unwrap();
+        let sqlite = text.find("canonical: sqlite").unwrap();
+        assert!(rust < sqlite, "{text}");
+        assert!(
+            text[rust..sqlite].contains("\n\n"),
+            "blank line between groups: {text}"
+        );
+        assert!(!text.contains("rejected:"), "{text}");
+    }
+
+    #[test]
+    fn render_sorts_rejected() {
+        let v = VocabFile {
+            tags: vec![],
+            rejected: vec![rejected("zz"), rejected("aa")],
+        };
+        let text = v.render();
+        assert!(
+            text.find("term: aa").unwrap() < text.find("term: zz").unwrap(),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn shipped_vocab_renders_and_reloads() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vocab.yaml");
+        let v = VocabFile::load(&path).unwrap();
+        let back: VocabFile = serde_yaml::from_str(&v.render()).unwrap();
+        assert_eq!(back.tags.len(), v.tags.len());
+        for e in &v.tags {
+            assert!(back.tags.contains(e), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn save_writes_rendered_text() {
+        let dir = std::env::temp_dir().join(format!("vocab-save-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("vocab.yaml");
+        let v = VocabFile {
+            tags: vec![entry("rust", Some(Kind::Language), &[])],
+            rejected: vec![],
+        };
+        v.save(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), v.render());
+        assert!(!dir.join("vocab.yaml.tmp").exists());
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
