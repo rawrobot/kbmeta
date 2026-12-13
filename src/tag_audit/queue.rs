@@ -125,8 +125,9 @@ impl ReviewQueue {
     ///   into one list of slugs.
     /// * Several lines for one `source_hash`: the last one wins and takes
     ///   the position of that last line.
-    /// * Candidates the vocabulary knows by now (it grew since the line was
-    ///   written) are dropped; documents left with nothing are dropped too.
+    /// * Candidates the vocabulary knows or rejects by now (it grew since
+    ///   the line was written) are dropped; documents left with nothing are
+    ///   dropped too.
     pub fn parse(text: &str, vocab: &CompiledVocab) -> Self {
         let mut queue = Self::default();
         for (i, line) in text.lines().enumerate() {
@@ -145,7 +146,9 @@ impl ReviewQueue {
                 queue.entries.remove(pos);
                 queue.superseded += 1;
             }
-            entry.candidates.retain(|t| !vocab.knows(t));
+            entry
+                .candidates
+                .retain(|t| !vocab.knows(t) && !vocab.is_rejected(t));
             queue.entries.push(entry);
         }
         queue.entries.retain(|e| !e.candidates.is_empty());
@@ -185,6 +188,14 @@ mod tests {
         assert_eq!(cur.title.as_deref(), Some("A"));
         assert_eq!(cur.description.as_deref(), Some("About A"));
         assert_eq!(cur.candidates, ["x", "tokio"]);
+    }
+
+    #[test]
+    fn rejected_terms_are_dropped() {
+        let v: VocabFile =
+            serde_yaml::from_str("rejected:\n  - {term: x, reason: generic}\n").unwrap();
+        let q = ReviewQueue::parse(CURRENT, &v.compile());
+        assert_eq!(q.entries[0].candidates, ["tokio"]);
     }
 
     #[test]

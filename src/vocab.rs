@@ -8,6 +8,8 @@
 //! * [`CompiledVocab`]: case- and spelling-insensitive lookup from any
 //!   synonym to its canonical tag, used to classify the model's tags into
 //!   known tags and candidates for review, and to resolve search queries.
+//! * [`Rejected`]: terms a review decided must never become candidates
+//!   again; [`CompiledVocab::classify`] and the review queue drop them.
 
 use crate::mention::MentionText;
 use anyhow::{Context, Result};
@@ -34,6 +36,9 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind, in the order `vocab.yaml` groups its entries.
+    pub const ALL: [Kind; 4] = [Kind::Language, Kind::Topic, Kind::Tool, Kind::Concept];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Kind::Tool => "tool",
@@ -46,15 +51,18 @@ impl Kind {
 
 /// One controlled tag: its canonical slug plus accepted synonyms.
 ///
-/// Unknown YAML keys (`note`, ...) are ignored by serde, so the vocab file
-/// can carry documentation this program doesn't use.
-#[derive(Debug, Deserialize, Clone)]
+/// `note` is documentation for humans and the reviewing LLM; the program
+/// only keeps it so rewriting the file (`vocab-apply`) does not lose it.
+/// Other unknown keys are ignored by serde.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 pub struct VocabEntry {
     pub canonical: String,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
     pub kind: Option<Kind>,
+    #[serde(default)]
+    pub note: Option<String>,
 }
 
 impl VocabEntry {
@@ -82,16 +90,27 @@ impl VocabEntry {
     }
 }
 
-/// The whole `vocab.yaml`: one list of tags.
+/// A term a review rejected (code identifier, generic word, ...). It is
+/// dropped wherever it shows up: never a tag, never a candidate again.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Rejected {
+    pub term: String,
+    pub reason: String,
+}
+
+/// The whole `vocab.yaml`: one list of tags plus the rejected terms.
 ///
 /// Sections of the old four-field format (`topics:`, `technologies:`,
 /// `languages:`) are rejected, so they are merged into `tags:` instead of
 /// being silently ignored.
-#[derive(Debug, Deserialize, Default, Clone)]
+#[derive(Debug, Deserialize, Default, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct VocabFile {
     #[serde(default)]
     pub tags: Vec<VocabEntry>,
+    #[serde(default)]
+    pub rejected: Vec<Rejected>,
 }
 
 impl VocabFile {
@@ -188,6 +207,8 @@ pub struct CompiledVocab {
     /// Slug of every spelling (canonical and aliases) -> entry index.
     lookup: HashMap<String, usize>,
     entries: Vec<VocabEntry>,
+    /// Slugs of rejected terms.
+    rejected: HashSet<String>,
 }
 
 impl CompiledVocab {
@@ -212,7 +233,17 @@ impl CompiledVocab {
                 ..entry.clone()
             });
         }
-        Self { lookup, entries }
+        let rejected = v
+            .rejected
+            .iter()
+            .map(|r| tag_slug(&r.term))
+            .filter(|s| !s.is_empty())
+            .collect();
+        Self {
+            lookup,
+            entries,
+            rejected,
+        }
     }
 
     /// The vocabulary entry `raw` names (any spelling, case, or a copied
@@ -226,6 +257,11 @@ impl CompiledVocab {
         self.entry(raw).map(|e| e.canonical.as_str())
     }
 
+    /// True if a review rejected `term` (any spelling with the same slug).
+    pub fn is_rejected(&self, term: &str) -> bool {
+        self.rejected.contains(&tag_slug(term))
+    }
+
     /// True if `term` is a known spelling.
     pub fn knows(&self, term: &str) -> bool {
         self.entry(term).is_some()
@@ -236,7 +272,8 @@ impl CompiledVocab {
     /// "The model describes, the code classifies": the model may name any
     /// tag; this method decides what is known. For each item, in order:
     ///
-    /// 1. Empty slug (blank, punctuation, digits only): skipped.
+    /// 1. Empty slug (blank, punctuation, digits only) or rejected term:
+    ///    skipped.
     /// 2. Known: its canonical tag goes to `known` (deduped, at most
     ///    `max_known`) if the document holds the evidence its kind needs:
     ///    a `tool` must be mentioned (any spelling, whole word); a
@@ -256,7 +293,7 @@ impl CompiledVocab {
         let mut seen = HashSet::new();
         for item in items {
             let slug = tag_slug(item);
-            if slug.is_empty() {
+            if slug.is_empty() || self.rejected.contains(&slug) {
                 continue;
             }
             match self.entry(item) {
@@ -368,6 +405,7 @@ tags:
             canonical: "sqlite".into(),
             aliases: strings(&["SQLite", "sqlite3"]),
             kind: None,
+            note: None,
         };
         assert_eq!(e.compact_label(), "sqlite (sqlite3)");
     }
@@ -452,6 +490,30 @@ tags:
             "tags:\n  - canonical: a\n    aliases: [x]\n  - canonical: b\n    aliases: [x]\n",
         );
         assert_eq!(v.resolve("x"), Some("a"));
+    }
+
+    #[test]
+    fn note_is_kept() {
+        let v: VocabFile =
+            serde_yaml::from_str("tags:\n  - canonical: x\n    note: Local engines\n").unwrap();
+        assert_eq!(v.tags[0].note.as_deref(), Some("Local engines"));
+    }
+
+    #[test]
+    fn rejected_section_loads() {
+        let v: VocabFile =
+            serde_yaml::from_str("rejected:\n  - {term: component, reason: generic}\n").unwrap();
+        assert_eq!(v.rejected[0].term, "component");
+        assert_eq!(v.rejected[0].reason, "generic");
+    }
+
+    #[test]
+    fn rejected_tag_is_dropped_by_classify() {
+        let v = vocab("rejected:\n  - {term: Component, reason: generic}\n");
+        assert!(v.is_rejected("component"));
+        let c = v.classify(&strings(&["component", "x"]), &MentionText::new("t"), 5, 5);
+        assert!(c.known.is_empty());
+        assert_eq!(c.candidates, ["x"]);
     }
 
     #[test]
