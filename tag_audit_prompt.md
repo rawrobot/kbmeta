@@ -40,7 +40,12 @@ Rules:
 - `reject` code identifiers (`catch-unwind`, `journal-mode`), generic words
   (`code`, `developer`, `performance`) and command names that are not tools
   worth tracking.
+- A `reject` is permanent and applies to every future document. Reject only
+  terms that are wrong for any document. Never reject a real language, tool
+  or product name because one document misuses it (`java` on a document
+  without Java): `skip` it instead.
 - `~x` marks a similar existing entry `x`: usually an `alias` to it.
 - Language candidates often come from code-fence labels and can be wrong
   (`hs`, `c` on documents without such code). Keep a language only if it
-  fits the document titles; otherwise `reject`.
+  fits the document titles; otherwise `skip` (see above: never `reject` a
+  real language).

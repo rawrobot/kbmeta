@@ -1,0 +1,5 @@
+# Local settings for kbmeta-light (okf-meta).
+[llm]
+endpoint = "http://127.0.0.1:1234"
+model = "default"
+no_think = true

@@ -13,6 +13,10 @@ tags:
   - canonical: bash
     kind: language
     aliases: [sh, shell, zsh]
+  - canonical: markdown
+    kind: language
+  - canonical: mermaid
+    kind: language
 
   - canonical: embedded-databases
     kind: topic
@@ -22,6 +26,33 @@ tags:
     kind: topic
     note: Memory management, OS APIs, concurrency
     aliases: [low-level]
+  - canonical: command-line
+    kind: topic
+    aliases: [cli-tools]
+  - canonical: configuration
+    kind: topic
+    aliases: [configuration-system]
+  - canonical: debian-package
+    kind: topic
+    aliases: [debian-packages]
+  - canonical: error-handling
+    kind: topic
+  - canonical: json
+    kind: topic
+  - canonical: linux
+    kind: topic
+  - canonical: pdf
+    kind: topic
+  - canonical: unix
+    kind: topic
+  - canonical: authentication
+    kind: topic
+  - canonical: debian
+    kind: topic
+  - canonical: ubuntu
+    kind: topic
+  - canonical: usb
+    kind: topic
 
   - canonical: sqlite
     kind: tool
@@ -32,6 +63,46 @@ tags:
   - canonical: postgresql
     kind: tool
     aliases: [postgres, PostgreSQL]
+  - canonical: rauc
+    kind: tool
+    aliases: [rauc-daemon]
+  - canonical: ssh
+    kind: tool
+  - canonical: systemd
+    kind: tool
+    aliases: [systemd-service, systemd-logging, systemd-timers, systemd-unit, systemd-user, systemd-user-service, user-service]
+  - canonical: u-boot
+    kind: tool
+  - canonical: apparmor
+    kind: tool
+  - canonical: bitbucket
+    kind: tool
+  - canonical: bitbake
+    kind: tool
+  - canonical: gdb
+    kind: tool
+  - canonical: github-actions
+    kind: tool
+  - canonical: libpcap
+    kind: tool
+  - canonical: opencv
+    kind: tool
+  - canonical: petalinux
+    kind: tool
+  - canonical: qemu
+    kind: tool
+  - canonical: sonarqube
+    kind: tool
+  - canonical: tcpdump
+    kind: tool
+  - canonical: udev
+    kind: tool
+  - canonical: yocto
+    kind: tool
+  - canonical: zstd
+    kind: tool
+  - canonical: rsync
+    kind: tool
 
   - canonical: concurrency
     kind: concept
@@ -39,3 +110,19 @@ tags:
   - canonical: version-control
     kind: concept
     aliases: [git, github, gitlab]
+  - canonical: build-script
+    kind: concept
+    aliases: [build-scripts]
+  - canonical: ci-cd
+    kind: concept
+    aliases: [ci, build-pipeline, automated-deployment]
+
+rejected:
+  - {term: build, reason: generic}
+  - {term: component, reason: generic}
+  - {term: dd, reason: command}
+  - {term: dependency, reason: generic}
+  - {term: factory, reason: generic}
+  - {term: gasdensity, reason: identifier}
+  - {term: productivity, reason: generic}
+  - {term: tricks, reason: generic}
