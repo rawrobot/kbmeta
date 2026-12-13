@@ -10,7 +10,8 @@ use std::collections::{HashMap, HashSet};
 /// (`concurency` / `concurrency`) without pairing unrelated short words.
 const NEAR_THRESHOLD: f64 = 0.8;
 
-/// A document that used a term: shown to the LLM as context.
+/// A document in the queue: listed once in the request, as context for
+/// the LLM, which never sees the documents themselves.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Example {
     /// Document title, or the note name for old queue lines without one.
@@ -24,22 +25,24 @@ pub struct CandidateRow {
     pub field: Field,
     /// Most frequent spelling (ties: first seen).
     pub term: String,
-    /// Distinct documents using it.
+    /// Distinct documents using it (= `doc_ids.len()`).
     pub docs: usize,
+    /// 1-based numbers of those documents in [`CandidateTable::documents`],
+    /// ascending.
+    pub doc_ids: Vec<usize>,
     /// Other fields where the same term (kebab form) is a candidate too.
     pub also: Vec<Field>,
     /// Closest vocabulary canonical of the same field, if similar enough.
     pub near: Option<String>,
-    /// Documents using it, in queue order.
-    pub examples: Vec<Example>,
 }
 
 /// All rows, sorted: most documents first, then field, then term.
 #[derive(Debug, Default)]
 pub struct CandidateTable {
     pub rows: Vec<CandidateRow>,
-    /// Documents in the queue that still have candidates.
-    pub documents: usize,
+    /// Documents in the queue that still have candidates, in queue order;
+    /// document number `n` is `documents[n - 1]`.
+    pub documents: Vec<Example>,
 }
 
 /// Row under construction.
@@ -47,18 +50,18 @@ pub struct CandidateTable {
 struct Acc {
     /// (spelling, count) in first-seen order.
     spellings: Vec<(String, usize)>,
-    docs: HashSet<String>,
-    examples: Vec<Example>,
+    /// Document numbers, ascending (documents are visited in order).
+    doc_ids: Vec<usize>,
 }
 
 impl Acc {
-    fn add(&mut self, spelling: &str, doc_key: &str, example: &Example) {
+    fn add(&mut self, spelling: &str, doc_id: usize) {
         match self.spellings.iter_mut().find(|(s, _)| s == spelling) {
             Some((_, n)) => *n += 1,
             None => self.spellings.push((spelling.to_string(), 1)),
         }
-        if self.docs.insert(doc_key.to_string()) {
-            self.examples.push(example.clone());
+        if self.doc_ids.last() != Some(&doc_id) {
+            self.doc_ids.push(doc_id);
         }
     }
 
@@ -79,11 +82,12 @@ impl CandidateTable {
     pub fn build(queue: &ReviewQueue, vocab: &VocabFile) -> Self {
         // (field, lowercase term) -> accumulator, plus first-seen order.
         let mut accs: HashMap<(Field, String), Acc> = HashMap::new();
-        for entry in &queue.entries {
-            let example = Example {
+        let mut documents = Vec::with_capacity(queue.entries.len());
+        for (i, entry) in queue.entries.iter().enumerate() {
+            documents.push(Example {
                 title: entry.title.clone().unwrap_or_else(|| entry.note.clone()),
                 description: entry.description.clone(),
-            };
+            });
             for field in Field::ALL {
                 for term in field.of(&entry.candidates) {
                     let term = term.trim();
@@ -92,7 +96,7 @@ impl CandidateTable {
                     }
                     accs.entry((field, term.to_lowercase()))
                         .or_default()
-                        .add(term, &entry.key, &example);
+                        .add(term, i + 1);
                 }
             }
         }
@@ -118,9 +122,9 @@ impl CandidateTable {
                     near: nearest(&term, entries(vocab, field)),
                     field,
                     term,
-                    docs: acc.docs.len(),
+                    docs: acc.doc_ids.len(),
+                    doc_ids: acc.doc_ids,
                     also,
-                    examples: acc.examples,
                 }
             })
             .collect();
@@ -131,10 +135,7 @@ impl CandidateTable {
                 .then_with(|| a.term.to_lowercase().cmp(&b.term.to_lowercase()))
                 .then_with(|| a.term.cmp(&b.term))
         });
-        Self {
-            rows,
-            documents: queue.entries.len(),
-        }
+        Self { rows, documents }
     }
 }
 
@@ -223,9 +224,9 @@ mod tests {
         assert_eq!(t.rows.len(), 1);
         let r = row(&t, Field::Technologies, "Tokio");
         assert_eq!(r.docs, 3);
-        assert_eq!(r.examples.len(), 3);
-        assert_eq!(r.examples[0].title, "A");
-        assert_eq!(r.examples[0].description.as_deref(), Some("about A"));
+        assert_eq!(r.doc_ids, [1, 2, 3]);
+        assert_eq!(t.documents[0].title, "A");
+        assert_eq!(t.documents[0].description.as_deref(), Some("about A"));
     }
 
     #[test]
@@ -235,7 +236,8 @@ mod tests {
             line("b", "B", r#"{"tags":["x"]}"#),
         ]);
         assert_eq!(row(&t, Field::Tags, "x").docs, 2);
-        assert_eq!(t.documents, 2);
+        assert_eq!(row(&t, Field::Tags, "x").doc_ids, [1, 2]);
+        assert_eq!(t.documents.len(), 2);
     }
 
     #[test]

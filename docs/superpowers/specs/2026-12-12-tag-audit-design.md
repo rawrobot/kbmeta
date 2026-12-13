@@ -155,3 +155,25 @@ no term decided twice; tags/topics canonicals kebab-case.
 ## Left to the builder
 
 Exact row layout in Markdown, strsim threshold tuning, wording of `tag_audit_prompt.md`.
+
+## Revision 2026-12-13: compact layout
+
+First real run (40 docs, 390 terms) was 35k chars at full detail, mostly
+repeated example titles. The user asked for denser output. Supersedes the
+row layout and compaction steps above:
+
+- **Document index**, once: `<n> <title> — <description ≤120 chars>`,
+  numbered in queue order. Rows refer to documents by number.
+- **Continuous lists**, one line per field, entries joined by `; `:
+  `tags: configuration:4 [3,8,14,22] +topics; concurency:1 [7] ~concurrency`
+  (`term:docs [doc numbers]`, `+field` = also a candidate there,
+  `~x` = similar vocab entry `x`). A legend line precedes the lists.
+- **Vocabulary** in the same style: `tags: concurrency (async, wal); …`.
+- Compaction steps: (1) index with descriptions + all numbers; (2) index
+  titles only; (3) numbers only for terms with ≥ 2 docs, index lists only
+  documents still referenced; (4) no index, no numbers; (5) cut least-used
+  terms with the omitted marker.
+- Prompt rules: no `reject wrong-field` (cross-field terms are dropped by
+  the program once added in one field); group same-meaning candidates as
+  one `add` with `aliases`; language candidates come from code-fence labels,
+  keep only real languages that fit the titles.

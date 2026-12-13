@@ -118,7 +118,7 @@ fn stats_line(
     let mut line = format!(
         "[TAG-AUDIT] {} queue lines, {} documents, {} terms, {}k/{} chars, {} omitted, {} superseded line(s)",
         queue.lines,
-        table.documents,
+        table.documents.len(),
         request.rows_total,
         kilo(chars),
         budget,
@@ -178,7 +178,7 @@ mod tests {
         let tmp = TempDir::new("audit-dump");
         let (out, log) = run(cmd(&tmp, true));
         assert!(out.starts_with("# Rules"), "{out}");
-        assert!(out.contains("- tags: actor-model — docs 1"), "{out}");
+        assert!(out.contains("tags: actor-model:1 [1]"), "{out}");
         assert!(!tmp.path().join("out/request.md").exists());
         assert!(
             log.contains("[TAG-AUDIT] 1 queue lines, 1 documents, 1 terms"),
