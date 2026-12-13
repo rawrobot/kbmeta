@@ -18,15 +18,18 @@
 //! * an alias (of `alias` or in `add.aliases`) owned by another entry;
 //! * a term decided twice in the reply (any two actions, add aliases
 //!   included);
-//! * a `reject` of a term the vocabulary knows.
+//! * a `reject` of a term the vocabulary knows;
+//! * an `add` or alias of a term already in `rejected:` (it would be
+//!   dropped by classification forever; remove it from `rejected:` first).
 //!
 //! Not errors: an `add` of an existing canonical with the same kind merges
 //! its aliases in; an alias that already is a spelling of its target
-//! (`SQLITE` for `sqlite`) is ignored with a note.
+//! (`SQLITE` for `sqlite`, or a repeated spelling in the same reply) is
+//! ignored with a note; rejecting an already rejected term is ignored.
 
 use super::advice::{Advice, AdviceLine};
 use crate::vocab::{Kind, Rejected, VocabEntry, VocabFile, tag_slug};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 /// One change the plan makes, or a note about a command that changes
@@ -186,6 +189,8 @@ struct Builder {
     kinds: HashMap<String, Option<Kind>>,
     /// Term slug -> reply line that decided it.
     decided: HashMap<String, usize>,
+    /// Slugs already in the vocabulary's `rejected:` list.
+    rejected: HashSet<String>,
     changes: Vec<Change>,
     errors: Vec<(usize, String)>,
 }
@@ -211,6 +216,7 @@ impl Builder {
             owner,
             kinds,
             decided: HashMap::new(),
+            rejected: vocab.rejected.iter().map(|r| tag_slug(&r.term)).collect(),
             changes: Vec::new(),
             errors: Vec::new(),
         }
@@ -266,6 +272,13 @@ impl Builder {
             self.error(
                 line,
                 format!("canonical `{canonical}` must be written `{slug}`"),
+            );
+            return;
+        }
+        if self.rejected.contains(&slug) {
+            self.error(
+                line,
+                format!("`{slug}` is rejected; remove it from `rejected:` first"),
             );
             return;
         }
@@ -325,9 +338,29 @@ impl Builder {
     /// false if it was already a spelling of `target` (noted as ignored)
     /// or is invalid (error recorded).
     fn attach(&mut self, line: usize, alias: &str, target: &str) -> bool {
+        // Checked before `decide`: repeating a spelling of the same target
+        // (in the vocabulary or earlier in the reply) is harmless.
+        if self
+            .owner
+            .get(&tag_slug(alias))
+            .is_some_and(|o| o == target)
+        {
+            self.changes.push(Change::Ignored {
+                line,
+                why: format!("`{alias}` already is a spelling of `{target}`"),
+            });
+            return false;
+        }
         let Some(slug) = self.decide(alias, line) else {
             return false;
         };
+        if self.rejected.contains(&slug) {
+            self.error(
+                line,
+                format!("`{alias}` is rejected; remove it from `rejected:` first"),
+            );
+            return false;
+        }
         match self.owner.get(&slug) {
             Some(owner) if owner == target => {
                 self.changes.push(Change::Ignored {
@@ -374,6 +407,13 @@ impl Builder {
                 line,
                 format!("cannot reject `{term}`: it is a spelling of `{owner}`"),
             );
+            return;
+        }
+        if self.rejected.contains(&slug) {
+            self.changes.push(Change::Ignored {
+                line,
+                why: format!("`{slug}` is already rejected"),
+            });
             return;
         }
         self.changes.push(Change::Rejected {
@@ -562,6 +602,40 @@ tags:
             "[VOCAB-APPLY] 0 added, 0 aliases, 0 rejected, 1 skipped, 0 ignored"
         );
         assert_eq!(plan.apply(vocab()), vocab());
+    }
+
+    #[test]
+    fn add_or_alias_of_rejected_term_is_error() {
+        let mut v = vocab();
+        v.rejected.push(Rejected {
+            term: "component".into(),
+            reason: "generic".into(),
+        });
+        let try_build =
+            |reply: &str| ApplyPlan::build(&v, &parse_reply(reply).unwrap()).map(|p| p.changes);
+        let e = try_build("{action: add, canonical: component, kind: concept}").unwrap_err();
+        assert!(e[0].contains("rejected"), "{e:?}");
+        assert!(try_build("{action: alias, term: Component, to: rust}").is_err());
+        assert!(
+            try_build("{action: add, canonical: x, kind: topic, aliases: [component]}").is_err()
+        );
+        // Rejecting it again changes nothing.
+        let changes = try_build("{action: reject, term: component, reason: generic}").unwrap();
+        assert!(matches!(changes[0], Change::Ignored { .. }), "{changes:?}");
+    }
+
+    #[test]
+    fn repeated_spelling_of_same_target_is_ignored() {
+        let plan = build(
+            "{action: add, canonical: rauc, kind: tool, aliases: [Rauc-Daemon, rauc-daemon]}\n\
+             {action: add, canonical: sqlite, kind: tool}\n\
+             {action: alias, term: SQLITE, to: sqlite}",
+        )
+        .unwrap();
+        let v = plan.apply(vocab());
+        let rauc = v.tags.iter().find(|e| e.canonical == "rauc").unwrap();
+        assert_eq!(rauc.aliases, ["Rauc-Daemon"]);
+        assert_eq!(v.tags[1].aliases, ["SQLite"]);
     }
 
     #[test]

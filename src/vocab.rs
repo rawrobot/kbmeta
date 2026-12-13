@@ -53,8 +53,9 @@ impl Kind {
 ///
 /// `note` is documentation for humans and the reviewing LLM; the program
 /// only keeps it so rewriting the file (`vocab-apply`) does not lose it.
-/// Other unknown keys are ignored by serde.
+/// Unknown keys are errors: a rewrite would silently drop them.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct VocabEntry {
     pub canonical: String,
     #[serde(default)]
@@ -593,6 +594,14 @@ tags:
         let v: VocabFile =
             serde_yaml::from_str("tags:\n  - canonical: x\n    note: Local engines\n").unwrap();
         assert_eq!(v.tags[0].note.as_deref(), Some("Local engines"));
+    }
+
+    #[test]
+    fn unknown_entry_field_is_error() {
+        // vocab-apply rewrites the file; a field it does not know would be lost.
+        let err = serde_yaml::from_str::<VocabFile>("tags:\n  - canonical: x\n    notes: typo\n")
+            .unwrap_err();
+        assert!(err.to_string().contains("notes"), "{err}");
     }
 
     #[test]
