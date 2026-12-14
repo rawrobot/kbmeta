@@ -23,11 +23,12 @@ pub struct Run {
     #[arg(short, long)]
     input: PathBuf,
 
-    /// Base system prompt file [config: paths.prompt; default: prompt.md]
+    /// Base system prompt file [config: paths.prompt; default: .kb-meta/pipeline/prompt.md]
     #[arg(short, long)]
     prompt: Option<PathBuf>,
 
-    /// Readable YAML schema template [config: paths.schema; default: schema.yaml]
+    /// Readable YAML schema template
+    /// [config: paths.schema; default: .kb-meta/pipeline/schema.yaml]
     #[arg(short, long)]
     schema: Option<PathBuf>,
 
@@ -50,12 +51,12 @@ pub struct Run {
     #[arg(short, long)]
     model: Option<String>,
 
-    /// Output directory for processed Markdown notes [config: paths.stage; default: ./stage]
+    /// Output directory for processed Markdown notes [config: paths.stage; default: stage]
     #[arg(long)]
     stage_dir: Option<PathBuf>,
 
     /// JSONL queue file for proposed new vocabulary terms
-    /// [config: paths.queue; default: ./stage/new_terms.jsonl]
+    /// [config: paths.queue; default: .kb-meta/vocab/new_terms.jsonl]
     #[arg(long)]
     new_terms_queue: Option<PathBuf>,
 
@@ -121,12 +122,12 @@ impl Run {
             prompt: pick(
                 self.prompt,
                 cfg.paths.prompt.clone(),
-                defaults::PROMPT.into(),
+                cfg.at(defaults::PROMPT),
             ),
             schema: pick(
                 self.schema,
                 cfg.paths.schema.clone(),
-                defaults::SCHEMA.into(),
+                cfg.at(defaults::SCHEMA),
             ),
             endpoint: pick(
                 self.endpoint,
@@ -139,12 +140,12 @@ impl Run {
             stage_dir: pick(
                 self.stage_dir,
                 cfg.paths.stage.clone(),
-                defaults::STAGE.into(),
+                cfg.at(defaults::STAGE),
             ),
             new_terms_queue: pick(
                 self.new_terms_queue,
                 cfg.paths.queue.clone(),
-                defaults::QUEUE.into(),
+                cfg.at(defaults::QUEUE),
             ),
             archive_dir: self.archive_dir.or_else(|| cfg.paths.archive.clone()),
             force: self.force,
@@ -405,12 +406,27 @@ mod tests {
         }
         assert_eq!(s.model, "local-model");
         assert_eq!(s.max_chars, 8000);
-        assert_eq!(s.prompt, PathBuf::from("prompt.md"));
-        assert_eq!(s.schema, PathBuf::from("schema.yaml"));
-        assert_eq!(s.stage_dir, PathBuf::from("./stage"));
-        assert_eq!(s.new_terms_queue, PathBuf::from("./stage/new_terms.jsonl"));
+        assert_eq!(s.prompt, PathBuf::from(".kb-meta/pipeline/prompt.md"));
+        assert_eq!(s.schema, PathBuf::from(".kb-meta/pipeline/schema.yaml"));
+        assert_eq!(s.stage_dir, PathBuf::from("stage"));
+        assert_eq!(
+            s.new_terms_queue,
+            PathBuf::from(".kb-meta/vocab/new_terms.jsonl")
+        );
         assert_eq!(s.archive_dir, None);
         assert!(!s.no_think && !s.dump_requests);
+    }
+
+    #[test]
+    fn cli_paths_stay_cwd_relative_defaults_follow_root() {
+        let cfg = ConfigFile::parse("", Path::new("/kb")).unwrap();
+        let s = parse_run(&["--stage-dir", "out"]).settings(&cfg);
+        assert_eq!(s.stage_dir, PathBuf::from("out"));
+        assert_eq!(s.prompt, PathBuf::from("/kb/.kb-meta/pipeline/prompt.md"));
+        assert_eq!(
+            s.new_terms_queue,
+            PathBuf::from("/kb/.kb-meta/vocab/new_terms.jsonl")
+        );
     }
 
     #[test]

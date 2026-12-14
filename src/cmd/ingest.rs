@@ -20,12 +20,12 @@ pub struct Ingest {
     #[arg(short, long)]
     response: Option<PathBuf>,
 
-    /// Output directory for processed Markdown notes [config: paths.stage; default: ./stage]
+    /// Output directory for processed Markdown notes [config: paths.stage; default: stage]
     #[arg(short, long)]
     stage_dir: Option<PathBuf>,
 
     /// JSONL queue file for proposed new vocabulary terms
-    /// [config: paths.queue; default: ./stage/new_terms.jsonl]
+    /// [config: paths.queue; default: .kb-meta/vocab/new_terms.jsonl]
     #[arg(long)]
     new_terms_queue: Option<PathBuf>,
 
@@ -39,12 +39,12 @@ impl Ingest {
         let stage_dir = pick(
             self.stage_dir.clone(),
             cfg.paths.stage.clone(),
-            defaults::STAGE.into(),
+            cfg.at(defaults::STAGE),
         );
         let queue = pick(
             self.new_terms_queue.clone(),
             cfg.paths.queue.clone(),
-            defaults::QUEUE.into(),
+            cfg.at(defaults::QUEUE),
         );
         let md = fs::read_to_string(&self.doc)
             .with_context(|| format!("Failed to read {:?}", self.doc))?;

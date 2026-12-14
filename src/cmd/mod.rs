@@ -46,7 +46,7 @@ pub enum Command {
     /// vocabulary; nothing is written if any line is invalid
     VocabApply(VocabApply),
 
-    /// Print the effective settings (okf-meta.toml, env vars, defaults)
+    /// Print the effective settings (.kb-meta/config.toml, env vars, defaults)
     Config(ShowConfig),
 }
 

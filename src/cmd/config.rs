@@ -21,7 +21,7 @@ impl ShowConfig {
             .origin
             .as_ref()
             .map_or("none".to_string(), |p| p.display().to_string());
-        let mut out = format!("# config: {origin}\n");
+        let mut out = format!("# root: {}\n# config: {origin}\n", cfg.root.display());
         let mut section = "";
         for e in cfg.effective() {
             let (sec, name) = e.key.split_once('.').unwrap_or(("", e.key));
@@ -45,9 +45,9 @@ mod tests {
 
     #[test]
     fn renders_sections_and_sources() {
-        let cfg = ConfigFile::parse("[run]\nmax_chars = 4000\n", Path::new("")).unwrap();
+        let cfg = ConfigFile::parse("[run]\nmax_chars = 4000\n", Path::new("/kb")).unwrap();
         let text = ShowConfig::render(&cfg);
-        assert!(text.starts_with("# config: none\n"), "{text}");
+        assert!(text.starts_with("# root: /kb\n# config: none\n"), "{text}");
         assert!(
             text.contains("\n[run]\nmax_chars = 4000  # file\n"),
             "{text}"

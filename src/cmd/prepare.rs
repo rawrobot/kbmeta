@@ -9,7 +9,8 @@ use std::path::PathBuf;
 
 #[derive(Args)]
 pub struct Prepare {
-    /// Readable YAML schema template [config: paths.schema; default: schema.yaml]
+    /// Readable YAML schema template
+    /// [config: paths.schema; default: .kb-meta/pipeline/schema.yaml]
     #[arg(short, long)]
     schema: Option<PathBuf>,
 }
@@ -20,7 +21,7 @@ impl Prepare {
         let path = pick(
             self.schema,
             cfg.paths.schema.clone(),
-            defaults::SCHEMA.into(),
+            cfg.at(defaults::SCHEMA),
         );
         let schema = VocabFile::load_llm_schema(&path)?;
         println!("{}", serde_json::to_string_pretty(&schema)?);

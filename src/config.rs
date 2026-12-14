@@ -1,14 +1,19 @@
-//! Optional settings file `okf-meta.toml`.
+//! Knowledge-base root and its settings file `<root>/.kb-meta/config.toml`.
 //!
-//! Every setting a command flag can set may also live here, so a batch run is
-//! reproducible from one file kept next to the knowledge base. Precedence,
-//! highest first: **CLI flag > env var > config file > built-in default**.
-//! Clap already folds "flag or env var" into one `Option`; [`pick`] then falls
-//! back to the file and finally to the default from [`defaults`].
+//! Every durable file of a knowledge base (KB) lives in `<root>/.kb-meta/`.
+//! The root is `--root`, else `KB_META_ROOT`, else the current directory;
+//! without a `.kb-meta/` folder there every command except `init` fails.
 //!
-//! Relative paths in the file are resolved against the file's own folder, so
-//! `okf-meta --config ~/kb/okf-meta.toml run ...` works from any directory.
-//! Paths given on the command line stay relative to the current directory.
+//! Every setting a command flag can set may also live in `config.toml`, so a
+//! batch run is reproducible from the KB alone. Precedence, highest first:
+//! **CLI flag > env var > config file > built-in default**. Clap already folds
+//! "flag or env var" into one `Option`; [`pick`] then falls back to the file
+//! and finally to the default from [`defaults`], made root-relative with
+//! [`ConfigFile::at`].
+//!
+//! Relative paths in the file and the built-in defaults are resolved against
+//! the KB root (not the `.kb-meta/` folder). Paths given on the command line
+//! stay relative to the current directory.
 //!
 //! The API key is never stored here: `[llm] api_key_env` names the
 //! environment variable that holds it.
@@ -18,24 +23,30 @@ use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// File looked up in the current directory when `--config` is not given.
-pub const DEFAULT_CONFIG: &str = "okf-meta.toml";
+/// Folder in the KB root holding every durable file of the KB.
+pub const META_DIR: &str = ".kb-meta";
+/// Settings file inside [`META_DIR`].
+pub const CONFIG_FILE: &str = "config.toml";
 
-/// Built-in defaults, one place per key. Used by the commands and by the
-/// `config` subcommand that prints the effective settings.
+/// Built-in defaults, one place per key. Path defaults are relative to the KB
+/// root (see [`ConfigFile::at`]). Used by the commands and by the `config`
+/// subcommand that prints the effective settings.
 pub mod defaults {
-    pub const VOCAB: &str = "vocab.yaml";
+    pub const VOCAB: &str = ".kb-meta/vocab/vocab.yaml";
     pub const ENDPOINT: &str = "http://127.0.0.1:8080";
     pub const MODEL: &str = "local-model";
     pub const TIMEOUT: u64 = 600;
-    pub const SCHEMA: &str = "schema.yaml";
-    pub const PROMPT: &str = "prompt.md";
-    pub const STAGE: &str = "./stage";
-    pub const QUEUE: &str = "./stage/new_terms.jsonl";
+    pub const INBOX: &str = "inbox";
+    pub const STAGE: &str = "stage";
+    pub const SCHEMA: &str = ".kb-meta/pipeline/schema.yaml";
+    pub const PROMPT: &str = ".kb-meta/pipeline/prompt.md";
+    pub const DUMPS: &str = ".kb-meta/pipeline/dumps";
+    pub const QUEUE: &str = ".kb-meta/vocab/new_terms.jsonl";
+    pub const BACKUPS: &str = ".kb-meta/vocab/backups";
     pub const RUN_MAX_CHARS: usize = 8000;
     pub const TAG_AUDIT_MAX_CHARS: usize = 30000;
-    pub const TAG_AUDIT_PROMPT: &str = "tag_audit_prompt.md";
-    pub const TAG_AUDIT_OUTPUT: &str = "./stage/tag_audit_request.md";
+    pub const TAG_AUDIT_PROMPT: &str = ".kb-meta/vocab/tag_audit_prompt.md";
+    pub const TAG_AUDIT_OUTPUT: &str = ".kb-meta/vocab/tag_audit_request.md";
 }
 
 /// The whole file. Every key is optional; unknown keys are an error so a
@@ -55,6 +66,9 @@ pub struct ConfigFile {
     /// The file these settings came from; `None` when no file was found.
     #[serde(skip)]
     pub origin: Option<PathBuf>,
+    /// The KB root every relative path is resolved against.
+    #[serde(skip)]
+    pub root: PathBuf,
 }
 
 /// `[llm]`: how to reach the model server.
@@ -74,11 +88,14 @@ pub struct LlmSection {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PathsSection {
+    pub inbox: Option<PathBuf>,
+    pub stage: Option<PathBuf>,
+    pub archive: Option<PathBuf>,
     pub schema: Option<PathBuf>,
     pub prompt: Option<PathBuf>,
-    pub stage: Option<PathBuf>,
     pub queue: Option<PathBuf>,
-    pub archive: Option<PathBuf>,
+    pub dumps: Option<PathBuf>,
+    pub backups: Option<PathBuf>,
 }
 
 /// `[run]`: options of the batch command.
@@ -99,58 +116,63 @@ pub struct TagAuditSection {
 }
 
 impl ConfigFile {
-    /// Load the settings: `explicit` (from `--config`) must exist; without it
-    /// `./okf-meta.toml` is used if present, otherwise all keys are unset.
-    pub fn load(explicit: Option<&Path>) -> Result<Self> {
-        Self::load_from(Path::new(""), explicit)
-    }
-
-    /// [`ConfigFile::load`] with the folder searched for the default file
-    /// given explicitly (testable without changing the process's cwd).
-    fn load_from(dir: &Path, explicit: Option<&Path>) -> Result<Self> {
-        let path = match explicit {
-            Some(p) if !p.is_file() => bail!("Config file {:?} not found", p),
-            Some(p) => p.to_path_buf(),
-            None => {
-                let p = dir.join(DEFAULT_CONFIG);
-                if !p.is_file() {
-                    return Ok(Self::default());
-                }
-                p
-            }
-        };
+    /// Load the settings of the KB at `root`: `<root>/.kb-meta/` must exist;
+    /// `config.toml` in it is optional (missing = every key unset).
+    pub fn load(root: &Path) -> Result<Self> {
+        if !root.join(META_DIR).is_dir() {
+            bail!(
+                "no {META_DIR}/ in {}; run 'okf-meta init' or pass --root",
+                root.display()
+            );
+        }
+        let path = root.join(META_DIR).join(CONFIG_FILE);
+        if !path.is_file() {
+            return Ok(Self {
+                root: root.to_path_buf(),
+                ..Self::default()
+            });
+        }
         let text =
             fs::read_to_string(&path).with_context(|| format!("Failed to read {:?}", path))?;
-        let base = path.parent().unwrap_or(Path::new(""));
         let mut cfg =
-            Self::parse(&text, base).with_context(|| format!("Invalid config {:?}", path))?;
+            Self::parse(&text, root).with_context(|| format!("Invalid config {:?}", path))?;
         cfg.origin = Some(path);
         Ok(cfg)
     }
 
-    /// Parse TOML text and resolve every relative path against `base_dir`
-    /// (the folder of the file). An empty `base_dir` leaves paths as written.
-    pub fn parse(text: &str, base_dir: &Path) -> Result<Self> {
+    /// Parse TOML text and resolve every relative path against the KB
+    /// `root`. An empty `root` leaves paths as written.
+    pub fn parse(text: &str, root: &Path) -> Result<Self> {
         let mut cfg: Self = toml::from_str(text)?;
+        cfg.root = root.to_path_buf();
         let p = &mut cfg.paths;
         let r = &mut cfg.tag_audit;
         for slot in [
             &mut cfg.vocab,
+            &mut p.inbox,
+            &mut p.stage,
+            &mut p.archive,
             &mut p.schema,
             &mut p.prompt,
-            &mut p.stage,
             &mut p.queue,
-            &mut p.archive,
+            &mut p.dumps,
+            &mut p.backups,
             &mut r.prompt,
             &mut r.output,
         ] {
             if let Some(path) = slot.as_mut()
                 && path.is_relative()
             {
-                *path = base_dir.join(&*path);
+                *path = root.join(&*path);
             }
         }
         Ok(cfg)
+    }
+
+    /// A root-relative path such as a built-in default, resolved against the
+    /// KB root.
+    pub fn at(&self, rel: &str) -> PathBuf {
+        self.root.join(rel)
     }
 }
 
@@ -185,6 +207,8 @@ pub struct Effective {
     pub key: &'static str,
     pub value: Option<String>,
     pub source: Source,
+    /// One-line explanation, used by the example config.
+    pub help: &'static str,
 }
 
 impl ConfigFile {
@@ -199,103 +223,159 @@ impl ConfigFile {
         fn text<T: std::fmt::Debug>(v: &T) -> String {
             format!("{v:?}") // strings and paths come out quoted, numbers/bools bare
         }
-        let one = |key, env_var: Option<&str>, file: Option<String>, default: Option<String>| {
+        let one = |key,
+                   env_var: Option<&str>,
+                   file: Option<String>,
+                   default: Option<String>,
+                   help| {
             let from_env = env_var.and_then(&env);
             let (value, source) = match (from_env, file) {
                 (Some(v), _) => (Some(text(&v)), Source::Env),
                 (None, Some(v)) => (Some(v), Source::File),
                 (None, None) => (default, Source::Default),
             };
-            Effective { key, value, source }
+            Effective {
+                key,
+                value,
+                source,
+                help,
+            }
         };
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| text(&p.display().to_string()));
         let def = |s: &str| Some(text(&s));
         vec![
-            one("vocab", None, path(&self.vocab), def(defaults::VOCAB)),
+            one(
+                "vocab",
+                None,
+                path(&self.vocab),
+                def(defaults::VOCAB),
+                "controlled vocabulary (tags, aliases, rejected terms)",
+            ),
             one(
                 "llm.endpoint",
                 Some("LLAMA_ENDPOINT"),
                 self.llm.endpoint.as_ref().map(text),
                 def(defaults::ENDPOINT),
+                "LLM server base URL (env LLAMA_ENDPOINT wins)",
             ),
             one(
                 "llm.model",
                 None,
                 self.llm.model.as_ref().map(text),
                 def(defaults::MODEL),
+                "model identifier sent in the request",
             ),
             one(
                 "llm.timeout",
                 Some("LLAMA_TIMEOUT"),
                 self.llm.timeout.map(|v| v.to_string()),
                 Some(defaults::TIMEOUT.to_string()),
+                "seconds to wait for one answer; 0 = no limit (env LLAMA_TIMEOUT wins)",
             ),
             one(
                 "llm.no_think",
                 None,
                 self.llm.no_think.map(|v| v.to_string()),
                 Some("false".into()),
+                "switch off thinking of hybrid reasoning models (much faster)",
             ),
             one(
                 "llm.api_key_env",
                 None,
                 self.llm.api_key_env.as_ref().map(text),
                 None,
+                "name of the env variable holding the API key (never the key itself)",
             ),
             one(
-                "paths.schema",
+                "paths.inbox",
                 None,
-                path(&self.paths.schema),
-                def(defaults::SCHEMA),
-            ),
-            one(
-                "paths.prompt",
-                None,
-                path(&self.paths.prompt),
-                def(defaults::PROMPT),
+                path(&self.paths.inbox),
+                def(defaults::INBOX),
+                "input notes read by run",
             ),
             one(
                 "paths.stage",
                 None,
                 path(&self.paths.stage),
                 def(defaults::STAGE),
+                "staged notes; disposable output",
+            ),
+            one(
+                "paths.archive",
+                None,
+                path(&self.paths.archive),
+                None,
+                "move processed inbox notes here; unset = leave them in place",
+            ),
+            one(
+                "paths.schema",
+                None,
+                path(&self.paths.schema),
+                def(defaults::SCHEMA),
+                "readable YAML schema of the metadata",
+            ),
+            one(
+                "paths.prompt",
+                None,
+                path(&self.paths.prompt),
+                def(defaults::PROMPT),
+                "system prompt for run",
             ),
             one(
                 "paths.queue",
                 None,
                 path(&self.paths.queue),
                 def(defaults::QUEUE),
+                "queue of proposed new vocabulary terms",
             ),
-            one("paths.archive", None, path(&self.paths.archive), None),
+            one(
+                "paths.dumps",
+                None,
+                path(&self.paths.dumps),
+                def(defaults::DUMPS),
+                "request dumps written by run --dump-requests",
+            ),
+            one(
+                "paths.backups",
+                None,
+                path(&self.paths.backups),
+                def(defaults::BACKUPS),
+                "vocabulary backups, one file per write",
+            ),
             one(
                 "run.max_chars",
                 None,
                 self.run.max_chars.map(|v| v.to_string()),
                 Some(defaults::RUN_MAX_CHARS.to_string()),
+                "send longer documents as a digest; 0 = always whole",
             ),
             one(
                 "run.dump_requests",
                 None,
                 self.run.dump_requests.map(|v| v.to_string()),
                 Some("false".into()),
+                "write each full LLM request to the dumps folder",
             ),
             one(
                 "tag_audit.max_chars",
                 None,
                 self.tag_audit.max_chars.map(|v| v.to_string()),
                 Some(defaults::TAG_AUDIT_MAX_CHARS.to_string()),
+                "character budget of the whole review request; 0 = unlimited",
             ),
             one(
                 "tag_audit.prompt",
                 None,
                 path(&self.tag_audit.prompt),
                 def(defaults::TAG_AUDIT_PROMPT),
+                "rules template placed at the top of the review request",
             ),
             one(
                 "tag_audit.output",
                 None,
                 path(&self.tag_audit.output),
                 def(defaults::TAG_AUDIT_OUTPUT),
+                "where tag-audit writes the review request",
             ),
         ]
     }
@@ -320,6 +400,9 @@ prompt = "p.md"
 stage = "./st"
 queue = "q.jsonl"
 archive = "/abs/arch"
+inbox = "in"
+dumps = "d"
+backups = "b"
 [run]
 max_chars = 4000
 dump_requests = false
@@ -341,6 +424,10 @@ output = "out.md"
         assert_eq!(c.paths.schema, Some(PathBuf::from("/kb/s.yaml")));
         assert_eq!(c.paths.prompt, Some(PathBuf::from("/kb/p.md")));
         assert_eq!(c.paths.queue, Some(PathBuf::from("/kb/q.jsonl")));
+        assert_eq!(c.paths.inbox, Some(PathBuf::from("/kb/in")));
+        assert_eq!(c.paths.dumps, Some(PathBuf::from("/kb/d")));
+        assert_eq!(c.paths.backups, Some(PathBuf::from("/kb/b")));
+        assert_eq!(c.root, PathBuf::from("/kb"));
         assert_eq!(c.run.max_chars, Some(4000));
         assert_eq!(c.run.dump_requests, Some(false));
         assert_eq!(c.tag_audit.max_chars, Some(9000));
@@ -349,7 +436,7 @@ output = "out.md"
     }
 
     #[test]
-    fn relative_paths_resolve_against_file_dir() {
+    fn relative_paths_resolve_against_root() {
         let c = ConfigFile::parse(FULL, Path::new("../kb")).unwrap();
         assert_eq!(c.paths.stage, Some(PathBuf::from("../kb/st")));
         // Absolute paths are kept as written.
@@ -369,38 +456,50 @@ output = "out.md"
     }
 
     #[test]
-    fn missing_default_file_is_empty() {
-        let dir = TempDir::new("cfg-none");
-        let c = ConfigFile::load_from(dir.path(), None).unwrap();
+    fn missing_meta_dir_is_error() {
+        let dir = TempDir::new("cfg-nometa");
+        let err = ConfigFile::load(dir.path()).unwrap_err().to_string();
+        assert_eq!(
+            err,
+            format!(
+                "no .kb-meta/ in {}; run 'okf-meta init' or pass --root",
+                dir.path().display()
+            )
+        );
+    }
+
+    #[test]
+    fn meta_dir_without_config_is_all_defaults() {
+        let dir = TempDir::new("cfg-empty");
+        fs::create_dir(dir.path().join(META_DIR)).unwrap();
+        let c = ConfigFile::load(dir.path()).unwrap();
         assert!(c.origin.is_none());
-        assert!(c.llm.endpoint.is_none());
+        assert_eq!(c.root, dir.path());
+        assert_eq!(
+            c.at(defaults::PROMPT),
+            dir.path().join(".kb-meta/pipeline/prompt.md")
+        );
     }
 
     #[test]
-    fn default_file_is_found_and_resolved() {
-        let dir = TempDir::new("cfg-default");
-        dir.write(DEFAULT_CONFIG, "[paths]\nstage = \"st\"\n");
-        let c = ConfigFile::load_from(dir.path(), None).unwrap();
-        assert_eq!(c.paths.stage, Some(dir.path().join("st")));
-        assert_eq!(c.origin, Some(dir.path().join(DEFAULT_CONFIG)));
-    }
-
-    #[test]
-    fn missing_explicit_file_is_error() {
-        let dir = TempDir::new("cfg-explicit");
-        let missing = dir.path().join("nope.toml");
-        assert!(ConfigFile::load_from(dir.path(), Some(&missing)).is_err());
+    fn config_paths_resolve_against_root_not_meta_dir() {
+        let dir = TempDir::new("cfg-root");
+        dir.write(
+            ".kb-meta/config.toml",
+            "[paths]\ninbox = \"in\"\nprompt = \".kb-meta/p.md\"\n",
+        );
+        let c = ConfigFile::load(dir.path()).unwrap();
+        assert_eq!(c.paths.inbox, Some(dir.path().join("in")));
+        assert_eq!(c.paths.prompt, Some(dir.path().join(".kb-meta/p.md")));
+        assert_eq!(c.origin, Some(dir.path().join(".kb-meta/config.toml")));
     }
 
     #[test]
     fn invalid_file_error_names_the_file() {
         let dir = TempDir::new("cfg-bad");
-        let p = dir.write("bad.toml", "[llm]\nendpont = 1\n");
-        let err = format!(
-            "{:#}",
-            ConfigFile::load_from(dir.path(), Some(&p)).unwrap_err()
-        );
-        assert!(err.contains("bad.toml"), "{err}");
+        dir.write(".kb-meta/config.toml", "[llm]\nendpont = 1\n");
+        let err = format!("{:#}", ConfigFile::load(dir.path()).unwrap_err());
+        assert!(err.contains("config.toml"), "{err}");
     }
 
     #[test]
@@ -420,6 +519,12 @@ max_chars = 4000
         assert_eq!(get("llm.model").source, Source::Default);
         assert_eq!(get("llm.timeout").source, Source::Env);
         assert_eq!(get("paths.archive").value, None);
+        assert_eq!(get("paths.inbox").value.as_deref(), Some("\"inbox\""));
+        assert_eq!(
+            get("paths.queue").value.as_deref(),
+            Some("\".kb-meta/vocab/new_terms.jsonl\"")
+        );
+        assert!(eff.iter().all(|e| !e.help.is_empty()));
     }
 
     #[test]

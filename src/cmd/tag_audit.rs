@@ -14,7 +14,7 @@ use std::path::PathBuf;
 
 #[derive(Args)]
 pub struct TagAudit {
-    /// Review queue to read [config: paths.queue; default: ./stage/new_terms.jsonl]
+    /// Review queue to read [config: paths.queue; default: .kb-meta/vocab/new_terms.jsonl]
     #[arg(long)]
     queue: Option<PathBuf>,
 
@@ -24,12 +24,12 @@ pub struct TagAudit {
     max_chars: Option<usize>,
 
     /// Rules template placed at the top of the request
-    /// [config: tag_audit.prompt; default: tag_audit_prompt.md]
+    /// [config: tag_audit.prompt; default: .kb-meta/vocab/tag_audit_prompt.md]
     #[arg(short, long)]
     prompt: Option<PathBuf>,
 
     /// Where to write the request
-    /// [config: tag_audit.output; default: ./stage/tag_audit_request.md]
+    /// [config: tag_audit.output; default: .kb-meta/vocab/tag_audit_request.md]
     #[arg(short, long)]
     output: Option<PathBuf>,
 
@@ -53,7 +53,7 @@ impl TagAudit {
         out: &mut dyn Write,
         log: &mut dyn Write,
     ) -> Result<()> {
-        let queue_path = pick(self.queue, cfg.paths.queue.clone(), defaults::QUEUE.into());
+        let queue_path = pick(self.queue, cfg.paths.queue.clone(), cfg.at(defaults::QUEUE));
         let max_chars = pick(
             self.max_chars,
             cfg.tag_audit.max_chars,
@@ -62,12 +62,12 @@ impl TagAudit {
         let prompt = pick(
             self.prompt,
             cfg.tag_audit.prompt.clone(),
-            defaults::TAG_AUDIT_PROMPT.into(),
+            cfg.at(defaults::TAG_AUDIT_PROMPT),
         );
         let output = pick(
             self.output,
             cfg.tag_audit.output.clone(),
-            defaults::TAG_AUDIT_OUTPUT.into(),
+            cfg.at(defaults::TAG_AUDIT_OUTPUT),
         );
 
         let queue = ReviewQueue::load(&queue_path, &vocab.compile())?;
