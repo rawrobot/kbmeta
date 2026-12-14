@@ -379,6 +379,11 @@ impl CompiledVocab {
     /// 3. Unknown: its slug goes to `candidates` (deduped, at most
     ///    `max_candidates`). Candidates never become note tags, so no
     ///    evidence check is needed; the review weeds out bad ones.
+    ///    Small models like compound tags (`petalinux-cache`) that hide a
+    ///    known tag, so known tags inside an unknown slug (see
+    ///    [`CompiledVocab::known_parts`]) are added to `known` as in step 2,
+    ///    evidence check included. The compound stays a candidate: it may
+    ///    be a new concept of its own.
     pub fn classify(
         &self,
         items: &[String],
@@ -403,6 +408,14 @@ impl CompiledVocab {
                     }
                 }
                 None => {
+                    for entry in self.known_parts(&slug) {
+                        if Self::has_evidence(entry, text)
+                            && out.known.len() < max_known
+                            && seen.insert(entry.canonical.clone())
+                        {
+                            out.known.push(entry.canonical.clone());
+                        }
+                    }
                     if out.candidates.len() < max_candidates && seen.insert(slug.clone()) {
                         out.candidates.push(slug);
                     }
@@ -410,6 +423,36 @@ impl CompiledVocab {
             }
         }
         out
+    }
+
+    /// Entries named by a run of whole `-`-separated words inside `slug`,
+    /// longest runs first, left to right: `ci-cd-pipeline` -> `ci-cd`,
+    /// `petalinux-cache` -> `petalinux`. Words inside a match are not
+    /// matched again (`ci-cd` does not also yield an entry `ci`). The whole
+    /// slug is not checked here: it is unknown, or it would not be asked.
+    fn known_parts(&self, slug: &str) -> Vec<&VocabEntry> {
+        let words: Vec<&str> = slug.split('-').collect();
+        let mut used = vec![false; words.len()];
+        let mut found: Vec<&VocabEntry> = Vec::new();
+        let mut hits: Vec<(usize, &VocabEntry)> = Vec::new();
+        for len in (1..words.len()).rev() {
+            for start in 0..=words.len() - len {
+                if used[start..start + len].iter().any(|u| *u) {
+                    continue;
+                }
+                if let Some(&i) = self.lookup.get(&words[start..start + len].join("-")) {
+                    used[start..start + len].iter_mut().for_each(|u| *u = true);
+                    hits.push((start, &self.entries[i]));
+                }
+            }
+        }
+        hits.sort_by_key(|(start, _)| *start);
+        for (_, entry) in hits {
+            if !found.iter().any(|e| e.canonical == entry.canonical) {
+                found.push(entry);
+            }
+        }
+        found
     }
 
     /// Whether the document supports tagging it with `entry` (see
@@ -579,6 +622,53 @@ tags:
             5,
         );
         assert_eq!(c.known, ["concurrency", "version-control"]);
+    }
+
+    const COMPOUND_VOCAB: &str = "
+tags:
+  - canonical: petalinux
+    kind: tool
+  - canonical: yocto
+    kind: tool
+  - canonical: ci-cd
+    kind: concept
+";
+
+    #[test]
+    fn known_tag_inside_compound_candidate() {
+        let v = vocab(COMPOUND_VOCAB);
+        let c = v.classify(
+            &strings(&["petalinux-cache", "yocto-cache", "ci-cd-pipeline", "http-api"]),
+            &MentionText::new("Speed up PetaLinux builds with the Yocto sstate cache."),
+            5,
+            5,
+        );
+        assert_eq!(c.known, ["petalinux", "yocto", "ci-cd"]);
+        // The compound itself may still be a new concept: it stays a candidate.
+        assert_eq!(
+            c.candidates,
+            ["petalinux-cache", "yocto-cache", "ci-cd-pipeline", "http-api"]
+        );
+    }
+
+    #[test]
+    fn compound_part_still_needs_evidence() {
+        let v = vocab(COMPOUND_VOCAB);
+        let c = v.classify(&strings(&["yocto-cache"]), &MentionText::new("cache only"), 5, 5);
+        assert!(c.known.is_empty(), "{c:?}");
+        assert_eq!(c.candidates, ["yocto-cache"]);
+    }
+
+    #[test]
+    fn compound_part_deduped_with_direct_tag() {
+        let v = vocab(COMPOUND_VOCAB);
+        let c = v.classify(
+            &strings(&["yocto", "yocto-cache"]),
+            &MentionText::new("yocto"),
+            5,
+            5,
+        );
+        assert_eq!(c.known, ["yocto"]);
     }
 
     #[test]
