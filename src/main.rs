@@ -87,6 +87,7 @@ mod tests {
             &["okf-meta", "-v", "v.yaml", "config"],
             &["okf-meta", "--root", "/kb", "run", "-i", "inbox"],
             &["okf-meta", "config"],
+            &["okf-meta", "run", "--prompt", "tech"],
             &["okf-meta", "init"],
             &["okf-meta", "--root", "/kb", "init"],
             &["okf-meta", "search", "+shell linux -windows", "kb", "stage"],

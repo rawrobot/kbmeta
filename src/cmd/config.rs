@@ -34,6 +34,18 @@ impl ShowConfig {
                 None => out.push_str(&format!("# {name} = (unset)\n")),
             }
         }
+        let source = if cfg.prompts.is_empty() {
+            "default"
+        } else {
+            "file"
+        };
+        out.push_str("\n[prompts]\n");
+        for (alias, path) in cfg.prompt_list() {
+            out.push_str(&format!(
+                "{alias} = {:?}  # {source}\n",
+                path.display().to_string()
+            ));
+        }
         out
     }
 }
@@ -57,5 +69,14 @@ mod tests {
             text.contains("model = \"local-model\"  # default"),
             "{text}"
         );
+        assert!(
+            text.contains(
+                "\n[prompts]\ndefault = \"/kb/.kb-meta/pipeline/prompt.md\"  # default\n"
+            ),
+            "{text}"
+        );
+        let cfg = ConfigFile::parse("[prompts]\nt = \"t.md\"\n", Path::new("/kb")).unwrap();
+        let text = ShowConfig::render(&cfg);
+        assert!(text.contains("t = \"/kb/t.md\"  # file"), "{text}");
     }
 }

@@ -15,11 +15,15 @@
 //! the KB root (not the `.kb-meta/` folder). Paths given on the command line
 //! stay relative to the current directory.
 //!
+//! `[prompts]` lists the system prompts of `run` as `alias = "path"`;
+//! `run --prompt <alias>` (else `run.prompt`, else `default`) picks one.
+//!
 //! The API key is never stored here: `[llm] api_key_env` names the
 //! environment variable that holds it.
 
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -39,7 +43,10 @@ pub mod defaults {
     pub const INBOX: &str = "inbox";
     pub const STAGE: &str = "stage";
     pub const SCHEMA: &str = ".kb-meta/pipeline/schema.yaml";
+    /// Path of the built-in prompt alias [`PROMPT_ALIAS`].
     pub const PROMPT: &str = ".kb-meta/pipeline/prompt.md";
+    /// Alias `run` uses when neither `--prompt` nor `run.prompt` is given.
+    pub const PROMPT_ALIAS: &str = "default";
     pub const DUMPS: &str = ".kb-meta/pipeline/dumps";
     pub const QUEUE: &str = ".kb-meta/vocab/new_terms.jsonl";
     pub const BACKUPS: &str = ".kb-meta/vocab/backups";
@@ -63,6 +70,10 @@ pub struct ConfigFile {
     pub run: RunSection,
     #[serde(default)]
     pub tag_audit: TagAuditSection,
+    /// `[prompts]`: system prompts for `run`, by alias. Empty = the built-in
+    /// list (see [`ConfigFile::prompt_list`]).
+    #[serde(default)]
+    pub prompts: BTreeMap<String, PathBuf>,
     /// The file these settings came from; `None` when no file was found.
     #[serde(skip)]
     pub origin: Option<PathBuf>,
@@ -92,7 +103,6 @@ pub struct PathsSection {
     pub stage: Option<PathBuf>,
     pub archive: Option<PathBuf>,
     pub schema: Option<PathBuf>,
-    pub prompt: Option<PathBuf>,
     pub queue: Option<PathBuf>,
     pub dumps: Option<PathBuf>,
     pub backups: Option<PathBuf>,
@@ -104,6 +114,8 @@ pub struct PathsSection {
 pub struct RunSection {
     pub max_chars: Option<usize>,
     pub dump_requests: Option<bool>,
+    /// Alias from `[prompts]` used when `run` gets no `--prompt`.
+    pub prompt: Option<String>,
 }
 
 /// `[tag_audit]`: options of the vocabulary review request builder.
@@ -153,17 +165,18 @@ impl ConfigFile {
             &mut p.stage,
             &mut p.archive,
             &mut p.schema,
-            &mut p.prompt,
             &mut p.queue,
             &mut p.dumps,
             &mut p.backups,
             &mut r.prompt,
             &mut r.output,
-        ] {
-            if let Some(path) = slot.as_mut()
-                && path.is_relative()
-            {
-                *path = root.join(&*path);
+        ]
+        .into_iter()
+        .flatten()
+        .chain(cfg.prompts.values_mut())
+        {
+            if slot.is_relative() {
+                *slot = root.join(&*slot);
             }
         }
         Ok(cfg)
@@ -173,6 +186,34 @@ impl ConfigFile {
     /// KB root.
     pub fn at(&self, rel: &str) -> PathBuf {
         self.root.join(rel)
+    }
+
+    /// The prompt aliases in effect: the file's `[prompts]` if non-empty
+    /// (no merging), else the single built-in alias `default`.
+    pub fn prompt_list(&self) -> BTreeMap<String, PathBuf> {
+        if self.prompts.is_empty() {
+            BTreeMap::from([(
+                defaults::PROMPT_ALIAS.to_string(),
+                self.at(defaults::PROMPT),
+            )])
+        } else {
+            self.prompts.clone()
+        }
+    }
+
+    /// Path of the prompt named `alias`; an unknown alias lists the known ones.
+    pub fn prompt_path(&self, alias: &str) -> Result<PathBuf> {
+        let list = self.prompt_list();
+        match list.get(alias) {
+            Some(path) => Ok(path.clone()),
+            None => {
+                let known: Vec<&str> = list.keys().map(String::as_str).collect();
+                bail!(
+                    "prompt \"{alias}\" not in [prompts]; known: {}",
+                    known.join(", ")
+                )
+            }
+        }
     }
 }
 
@@ -203,6 +244,14 @@ pub fn example_config() -> String {
         let value = e.value.as_deref().unwrap_or("(unset)");
         out.push_str(&format!("\n# {}\n# {name} = {value}\n", e.help));
     }
+    out.push_str(
+        "\n[prompts]\n\
+         # System prompts for run, one per alias: name = \"path\". Pick one with\n\
+         # run --prompt <alias>. Without entries here the only alias is\n\
+         # default, pointing to .kb-meta/pipeline/prompt.md.\n\
+         # tech = \".kb-meta/pipeline/prompts/tech.md\"\n\
+         # article = \".kb-meta/pipeline/prompts/article.md\"\n",
+    );
     out
 }
 
@@ -336,13 +385,6 @@ impl ConfigFile {
                 "readable YAML schema of the metadata",
             ),
             one(
-                "paths.prompt",
-                None,
-                path(&self.paths.prompt),
-                def(defaults::PROMPT),
-                "system prompt for run",
-            ),
-            one(
                 "paths.queue",
                 None,
                 path(&self.paths.queue),
@@ -376,6 +418,13 @@ impl ConfigFile {
                 self.run.dump_requests.map(|v| v.to_string()),
                 Some("false".into()),
                 "write each full LLM request to the dumps folder",
+            ),
+            one(
+                "run.prompt",
+                None,
+                self.run.prompt.as_ref().map(text),
+                def(defaults::PROMPT_ALIAS),
+                "alias from [prompts] used when run gets no --prompt",
             ),
             one(
                 "tag_audit.max_chars",
@@ -417,7 +466,6 @@ no_think = true
 api_key_env = "MY_KEY"
 [paths]
 schema = "s.yaml"
-prompt = "p.md"
 stage = "./st"
 queue = "q.jsonl"
 archive = "/abs/arch"
@@ -427,10 +475,13 @@ backups = "b"
 [run]
 max_chars = 4000
 dump_requests = false
+prompt = "tech"
 [tag_audit]
 max_chars = 9000
 prompt = "tp.md"
 output = "out.md"
+[prompts]
+tech = "t.md"
 "#;
 
     #[test]
@@ -443,7 +494,8 @@ output = "out.md"
         assert_eq!(c.llm.no_think, Some(true));
         assert_eq!(c.llm.api_key_env.as_deref(), Some("MY_KEY"));
         assert_eq!(c.paths.schema, Some(PathBuf::from("/kb/s.yaml")));
-        assert_eq!(c.paths.prompt, Some(PathBuf::from("/kb/p.md")));
+        assert_eq!(c.run.prompt.as_deref(), Some("tech"));
+        assert_eq!(c.prompt_path("tech").unwrap(), PathBuf::from("/kb/t.md"));
         assert_eq!(c.paths.queue, Some(PathBuf::from("/kb/q.jsonl")));
         assert_eq!(c.paths.inbox, Some(PathBuf::from("/kb/in")));
         assert_eq!(c.paths.dumps, Some(PathBuf::from("/kb/d")));
@@ -497,9 +549,41 @@ output = "out.md"
         assert!(c.origin.is_none());
         assert_eq!(c.root, dir.path());
         assert_eq!(
-            c.at(defaults::PROMPT),
+            c.prompt_path("default").unwrap(),
             dir.path().join(".kb-meta/pipeline/prompt.md")
         );
+    }
+
+    #[test]
+    fn prompts_default_to_builtin_alias() {
+        let c = ConfigFile::parse("", Path::new("/kb")).unwrap();
+        assert_eq!(
+            c.prompt_path("default").unwrap(),
+            PathBuf::from("/kb/.kb-meta/pipeline/prompt.md")
+        );
+    }
+
+    #[test]
+    fn prompts_section_replaces_builtin_and_resolves_against_root() {
+        let c = ConfigFile::parse(
+            "[prompts]\ntech = \"p/tech.md\"\nabs = \"/x/a.md\"\n",
+            Path::new("/kb"),
+        )
+        .unwrap();
+        assert_eq!(
+            c.prompt_path("tech").unwrap(),
+            PathBuf::from("/kb/p/tech.md")
+        );
+        assert_eq!(c.prompt_path("abs").unwrap(), PathBuf::from("/x/a.md"));
+        assert_eq!(
+            c.prompt_path("default").unwrap_err().to_string(),
+            "prompt \"default\" not in [prompts]; known: abs, tech"
+        );
+    }
+
+    #[test]
+    fn paths_prompt_key_is_rejected() {
+        assert!(ConfigFile::parse("[paths]\nprompt = \"p.md\"\n", Path::new("")).is_err());
     }
 
     #[test]
@@ -507,11 +591,14 @@ output = "out.md"
         let dir = TempDir::new("cfg-root");
         dir.write(
             ".kb-meta/config.toml",
-            "[paths]\ninbox = \"in\"\nprompt = \".kb-meta/p.md\"\n",
+            "[paths]\ninbox = \"in\"\n[prompts]\nmine = \".kb-meta/p.md\"\n",
         );
         let c = ConfigFile::load(dir.path()).unwrap();
         assert_eq!(c.paths.inbox, Some(dir.path().join("in")));
-        assert_eq!(c.paths.prompt, Some(dir.path().join(".kb-meta/p.md")));
+        assert_eq!(
+            c.prompt_path("mine").unwrap(),
+            dir.path().join(".kb-meta/p.md")
+        );
         assert_eq!(c.origin, Some(dir.path().join(".kb-meta/config.toml")));
     }
 
@@ -545,6 +632,8 @@ max_chars = 4000
             get("paths.queue").value.as_deref(),
             Some("\".kb-meta/vocab/new_terms.jsonl\"")
         );
+        assert_eq!(get("run.prompt").value.as_deref(), Some("\"default\""));
+        assert!(eff.iter().all(|e| e.key != "paths.prompt"));
         assert!(eff.iter().all(|e| !e.help.is_empty()));
     }
 
@@ -589,5 +678,9 @@ max_chars = 4000
         let c = ConfigFile::parse(&text, Path::new("/kb")).unwrap();
         assert_eq!(c.paths.inbox, Some(PathBuf::from("/kb/inbox")));
         assert_eq!(c.run.max_chars, Some(defaults::RUN_MAX_CHARS));
+        assert_eq!(
+            c.prompt_path("tech").unwrap(),
+            PathBuf::from("/kb/.kb-meta/pipeline/prompts/tech.md")
+        );
     }
 }

@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Flags of `run`. Every setting is optional here: a missing flag falls back
-/// to `okf-meta.toml`, then to the built-in default (see [`Run::settings`]).
+/// to `.kb-meta/config.toml`, then to the built-in default (see [`Run::settings`]).
 #[derive(Args)]
 pub struct Run {
     /// Path to a single .md file OR a folder containing .md files
@@ -24,9 +24,9 @@ pub struct Run {
     #[arg(short, long)]
     input: Option<PathBuf>,
 
-    /// Base system prompt file [config: paths.prompt; default: .kb-meta/pipeline/prompt.md]
-    #[arg(short, long)]
-    prompt: Option<PathBuf>,
+    /// Prompt alias from [prompts] [config: run.prompt; default: default]
+    #[arg(short, long, value_name = "ALIAS")]
+    prompt: Option<String>,
 
     /// Readable YAML schema template
     /// [config: paths.schema; default: .kb-meta/pipeline/schema.yaml]
@@ -111,21 +111,21 @@ pub struct RunSettings {
 impl Run {
     /// Merge flags (and env vars, already folded in by clap) with the config
     /// file and the defaults. A boolean flag can only switch a feature on;
-    /// the file can set it either way.
-    pub fn settings(self, cfg: &ConfigFile) -> RunSettings {
+    /// the file can set it either way. Fails on an unknown prompt alias.
+    pub fn settings(self, cfg: &ConfigFile) -> Result<RunSettings> {
         let api_key = self.api_key.or_else(|| {
             cfg.llm
                 .api_key_env
                 .as_deref()
                 .and_then(|var| std::env::var(var).ok())
         });
-        RunSettings {
+        Ok(RunSettings {
             input: pick(self.input, cfg.paths.inbox.clone(), cfg.at(defaults::INBOX)),
-            prompt: pick(
+            prompt: cfg.prompt_path(&pick(
                 self.prompt,
-                cfg.paths.prompt.clone(),
-                cfg.at(defaults::PROMPT),
-            ),
+                cfg.run.prompt.clone(),
+                defaults::PROMPT_ALIAS.into(),
+            ))?,
             schema: pick(
                 self.schema,
                 cfg.paths.schema.clone(),
@@ -159,12 +159,12 @@ impl Run {
             ),
             max_chars: pick(self.max_chars, cfg.run.max_chars, defaults::RUN_MAX_CHARS),
             no_think: pick(self.no_think.then_some(true), cfg.llm.no_think, false),
-        }
+        })
     }
 
     /// Resolve the settings, then run the batch.
     pub fn run(self, vocab: VocabFile, cfg: &ConfigFile) -> Result<()> {
-        self.settings(cfg).run(vocab)
+        self.settings(cfg)?.run(vocab)
     }
 }
 
@@ -323,6 +323,7 @@ mod tests {
             assert_eq!(
                 parse_run(&[])
                     .settings(&ConfigFile::default())
+                    .unwrap()
                     .response_timeout(),
                 Some(Duration::from_secs(600))
             );
@@ -330,12 +331,14 @@ mod tests {
         assert_eq!(
             parse_run(&["--timeout", "1800"])
                 .settings(&ConfigFile::default())
+                .unwrap()
                 .response_timeout(),
             Some(Duration::from_secs(1800))
         );
         assert_eq!(
             parse_run(&["--timeout", "0"])
                 .settings(&ConfigFile::default())
+                .unwrap()
                 .response_timeout(),
             None
         );
@@ -349,7 +352,7 @@ mod tests {
             Path::new(""),
         )
         .unwrap();
-        let s = parse_run(&[]).settings(&cfg);
+        let s = parse_run(&[]).settings(&cfg).unwrap();
         if std::env::var_os("LLAMA_ENDPOINT").is_none() {
             assert_eq!(s.endpoint, "http://h:1");
         }
@@ -365,13 +368,14 @@ mod tests {
         let cfg = ConfigFile::parse(
             "[llm]\nendpoint = \"http://h:1\"\nmodel = \"m\"\ntimeout = 7\nno_think = true\n\
              api_key_env = \"PATH\"\n\
-             [paths]\nschema = \"s.yaml\"\nprompt = \"p.md\"\nstage = \"st\"\n\
+             [paths]\nschema = \"s.yaml\"\nstage = \"st\"\n\
              queue = \"q.jsonl\"\narchive = \"ar\"\n\
-             [run]\nmax_chars = 4000\ndump_requests = true\n",
+             [run]\nmax_chars = 4000\ndump_requests = true\nprompt = \"t\"\n\
+             [prompts]\nt = \"p.md\"\n",
             Path::new("/kb"),
         )
         .unwrap();
-        let s = parse_run(&[]).settings(&cfg);
+        let s = parse_run(&[]).settings(&cfg).unwrap();
         if std::env::var_os("LLAMA_ENDPOINT").is_none() {
             assert_eq!(s.endpoint, "http://h:1");
         }
@@ -398,14 +402,16 @@ mod tests {
             Path::new(""),
         )
         .unwrap();
-        let s = parse_run(&["--max-chars", "100", "--model", "cli-model"]).settings(&cfg);
+        let s = parse_run(&["--max-chars", "100", "--model", "cli-model"])
+            .settings(&cfg)
+            .unwrap();
         assert_eq!(s.max_chars, 100);
         assert_eq!(s.model, "cli-model");
     }
 
     #[test]
     fn defaults_without_config() {
-        let s = parse_run(&[]).settings(&ConfigFile::default());
+        let s = parse_run(&[]).settings(&ConfigFile::default()).unwrap();
         if std::env::var_os("LLAMA_ENDPOINT").is_none() {
             assert_eq!(s.endpoint, "http://127.0.0.1:8080");
         }
@@ -425,7 +431,7 @@ mod tests {
     #[test]
     fn cli_paths_stay_cwd_relative_defaults_follow_root() {
         let cfg = ConfigFile::parse("", Path::new("/kb")).unwrap();
-        let s = parse_run(&["--stage-dir", "out"]).settings(&cfg);
+        let s = parse_run(&["--stage-dir", "out"]).settings(&cfg).unwrap();
         assert_eq!(s.stage_dir, PathBuf::from("out"));
         assert_eq!(s.prompt, PathBuf::from("/kb/.kb-meta/pipeline/prompt.md"));
         assert_eq!(
@@ -437,16 +443,50 @@ mod tests {
     #[test]
     fn input_defaults_to_inbox_and_dumps_to_meta() {
         let cfg = ConfigFile::parse("", Path::new("/kb")).unwrap();
-        let s = parse_run(&[]).settings(&cfg);
+        let s = parse_run(&[]).settings(&cfg).unwrap();
         assert_eq!(s.input, PathBuf::from("/kb/inbox"));
         assert_eq!(s.dumps_dir, PathBuf::from("/kb/.kb-meta/pipeline/dumps"));
         let cfg = ConfigFile::parse("[paths]\ninbox = \"in\"\ndumps = \"d\"\n", Path::new("/kb"))
             .unwrap();
-        let s = parse_run(&[]).settings(&cfg);
+        let s = parse_run(&[]).settings(&cfg).unwrap();
         assert_eq!(s.input, PathBuf::from("/kb/in"));
         assert_eq!(s.dumps_dir, PathBuf::from("/kb/d"));
-        let s = parse_run(&["-i", "x.md"]).settings(&cfg);
+        let s = parse_run(&["-i", "x.md"]).settings(&cfg).unwrap();
         assert_eq!(s.input, PathBuf::from("x.md"));
+    }
+
+    #[test]
+    fn prompt_flag_beats_run_prompt_beats_default() {
+        let cfg = ConfigFile::parse(
+            "[run]\nprompt = \"a\"\n[prompts]\na = \"a.md\"\nb = \"b.md\"\n",
+            Path::new("/kb"),
+        )
+        .unwrap();
+        assert_eq!(
+            parse_run(&[]).settings(&cfg).unwrap().prompt,
+            PathBuf::from("/kb/a.md")
+        );
+        assert_eq!(
+            parse_run(&["--prompt", "b"]).settings(&cfg).unwrap().prompt,
+            PathBuf::from("/kb/b.md")
+        );
+    }
+
+    #[test]
+    fn unknown_prompt_alias_is_error() {
+        let cfg = ConfigFile::parse("[prompts]\na = \"a.md\"\n", Path::new("/kb")).unwrap();
+        let err = parse_run(&["-p", "zz"])
+            .settings(&cfg)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "prompt \"zz\" not in [prompts]; known: a");
+    }
+
+    #[test]
+    fn run_prompt_naming_unknown_alias_is_error() {
+        let cfg = ConfigFile::parse("[run]\nprompt = \"zz\"\n", Path::new("/kb")).unwrap();
+        let err = parse_run(&[]).settings(&cfg).unwrap_err().to_string();
+        assert_eq!(err, "prompt \"zz\" not in [prompts]; known: default");
     }
 
     #[test]
@@ -459,6 +499,7 @@ mod tests {
         };
         let err = parse_run(&[])
             .settings(&cfg)
+            .unwrap()
             .run(vocab)
             .unwrap_err()
             .to_string();
