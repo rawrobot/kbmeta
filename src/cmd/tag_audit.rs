@@ -2,10 +2,10 @@
 //! on the candidates collected in the review queue.
 
 use crate::config::{ConfigFile, defaults, pick};
-use crate::tag_audit::queue::ReviewQueue;
-use crate::tag_audit::request::ReviewRequest;
-use crate::tag_audit::table::CandidateTable;
 use crate::vocab::VocabFile;
+use crate::vocab::tag_audit::queue::ReviewQueue;
+use crate::vocab::tag_audit::request::ReviewRequest;
+use crate::vocab::tag_audit::table::CandidateTable;
 use anyhow::{Context, Result};
 use clap::Args;
 use std::fs;

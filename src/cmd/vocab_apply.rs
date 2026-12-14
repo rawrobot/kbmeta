@@ -1,6 +1,6 @@
 //! `vocab-apply`: apply a reviewed tag-audit reply to the vocabulary.
 //!
-//! Reads the reply, validates every line ([`crate::vocab_apply`]), then
+//! Reads the reply, validates every line ([`crate::vocab::apply`]), then
 //! rewrites `vocab.yaml` in its fixed layout, keeping the old file as
 //! `<backups>/vocab-YYMMDD_HHMMSS.yaml` (`paths.backups`, default
 //! `.kb-meta/vocab/backups`). Any invalid line stops the command before
@@ -8,10 +8,10 @@
 //! instead.
 
 use crate::config::{ConfigFile, defaults, pick};
-use crate::stage::unique_path;
+use crate::pipeline::stage::unique_path;
 use crate::vocab::VocabFile;
-use crate::vocab_apply::advice::parse_reply;
-use crate::vocab_apply::plan::ApplyPlan;
+use crate::vocab::apply::advice::parse_reply;
+use crate::vocab::apply::plan::ApplyPlan;
 use anyhow::{Context, Result, bail};
 use chrono::Local;
 use clap::Args;

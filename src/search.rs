@@ -5,7 +5,7 @@
 //! written by older versions (with `topics`, `technologies`, `languages`)
 //! are searched by all of those values too.
 
-use crate::stage::split_frontmatter;
+use crate::pipeline::stage::split_frontmatter;
 use crate::vocab::{CompiledVocab, tag_slug};
 use serde::Deserialize;
 use std::collections::BTreeSet;

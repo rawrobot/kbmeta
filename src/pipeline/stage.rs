@@ -5,8 +5,8 @@
 //! an index of which source documents are already staged, so re-running a
 //! batch does not produce `foo_2.md`, `foo_3.md`... duplicates.
 
-use crate::mention::MentionText;
 use crate::vocab::CompiledVocab;
+use crate::vocab::mention::MentionText;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};

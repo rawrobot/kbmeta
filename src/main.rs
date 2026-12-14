@@ -1,18 +1,10 @@
-mod archive;
 mod cmd;
 mod config;
-mod digest;
-mod dump;
-mod llama;
-mod mention;
 mod pipeline;
 mod search;
-mod stage;
-mod tag_audit;
 #[cfg(test)]
 mod test_util;
 mod vocab;
-mod vocab_apply;
 
 use anyhow::Result;
 use clap::Parser;

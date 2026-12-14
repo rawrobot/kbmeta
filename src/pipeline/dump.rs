@@ -5,8 +5,8 @@
 //! request, copy its "Request body" JSON into `body.json` and run
 //! `curl -s <endpoint>/v1/chat/completions -H 'Content-Type: application/json' -d @body.json`.
 
-use crate::llama::LlamaServer;
-use crate::stage::unique_md_path;
+use crate::pipeline::llama::LlamaServer;
+use crate::pipeline::stage::unique_md_path;
 use anyhow::{Context, Result};
 use chrono::Local;
 use serde_json::Value;

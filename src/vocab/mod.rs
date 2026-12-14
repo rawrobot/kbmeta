@@ -10,9 +10,16 @@
 //!   known tags and candidates for review, and to resolve search queries.
 //! * [`Rejected`]: terms a review decided must never become candidates
 //!   again; [`CompiledVocab::classify`] and the review queue drop them.
+//!
+//! Submodules hold the vocabulary review cycle: [`tag_audit`] builds the
+//! review request from the candidate queue, [`apply`] applies the reply.
 
-use crate::mention::MentionText;
+pub mod apply;
+pub mod mention;
+pub mod tag_audit;
+
 use anyhow::{Context, Result};
+use mention::MentionText;
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -828,7 +835,7 @@ tags:
     #[test]
     fn shipped_schema_has_tags_only() {
         let schema: Value =
-            serde_yaml::from_str(include_str!("../.kb-meta/pipeline/schema.yaml")).unwrap();
+            serde_yaml::from_str(include_str!("../../.kb-meta/pipeline/schema.yaml")).unwrap();
         let props = schema["properties"].as_object().unwrap();
         let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
         keys.sort();
@@ -839,7 +846,7 @@ tags:
     #[test]
     fn shipped_vocab_loads() {
         let v: VocabFile =
-            serde_yaml::from_str(include_str!("../.kb-meta/vocab/vocab.yaml")).unwrap();
+            serde_yaml::from_str(include_str!("../../.kb-meta/vocab/vocab.yaml")).unwrap();
         assert!(!v.tags.is_empty());
     }
 }

@@ -437,7 +437,7 @@ impl Builder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::vocab_apply::advice::parse_reply;
+    use crate::vocab::apply::advice::parse_reply;
 
     const VOCAB: &str = "
 tags:

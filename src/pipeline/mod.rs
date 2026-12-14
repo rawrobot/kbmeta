@@ -3,14 +3,23 @@
 //! [`Pipeline`] bundles everything that stays the same for a whole batch
 //! (vocab, prompt, schema, LLM client, stage) and processes one Markdown file
 //! per [`Pipeline::process`] call. [`collect_markdown`] picks the input files.
+//!
+//! Submodules hold the pieces of note processing: the LLM client, digests of
+//! long documents, request dumps, staging and archiving.
 
-use crate::digest::Digest;
-use crate::dump::RequestDump;
-use crate::llama::LlamaServer;
-use crate::stage::Stage;
+pub mod archive;
+pub mod digest;
+pub mod dump;
+pub mod llama;
+pub mod stage;
+
 use crate::vocab::{CompiledVocab, VocabFile};
 use anyhow::{Context, Result};
+use digest::Digest;
+use dump::RequestDump;
+use llama::LlamaServer;
 use serde_json::Value;
+use stage::Stage;
 use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};

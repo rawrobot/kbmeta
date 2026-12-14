@@ -213,7 +213,7 @@ fn shorten(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tag_audit::queue::ReviewQueue;
+    use crate::vocab::tag_audit::queue::ReviewQueue;
 
     const RULES: &str = "# Rules\nKeep the vocabulary small.";
 

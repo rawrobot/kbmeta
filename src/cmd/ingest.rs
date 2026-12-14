@@ -2,7 +2,7 @@
 //! (pasted from a chat UI, produced by another tool, a test fixture...).
 
 use crate::config::{ConfigFile, defaults, pick};
-use crate::stage::Stage;
+use crate::pipeline::stage::Stage;
 use crate::vocab::VocabFile;
 use anyhow::{Context, Result};
 use clap::Args;

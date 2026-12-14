@@ -1,13 +1,13 @@
 //! `run`: the main batch command. Send each Markdown file to llama-server,
 //! stage the result, optionally archive the source.
 
-use crate::archive::Archive;
 use crate::config::{ConfigFile, defaults, pick};
-use crate::digest::Digest;
-use crate::dump::RequestDump;
-use crate::llama::LlamaServer;
+use crate::pipeline::archive::Archive;
+use crate::pipeline::digest::Digest;
+use crate::pipeline::dump::RequestDump;
+use crate::pipeline::llama::LlamaServer;
+use crate::pipeline::stage::Stage;
 use crate::pipeline::{self, Outcome, Pipeline};
-use crate::stage::Stage;
 use crate::vocab::VocabFile;
 use anyhow::{Context, Result, bail};
 use clap::Args;
