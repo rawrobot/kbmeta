@@ -248,7 +248,9 @@ pub fn example_config() -> String {
         "\n[prompts]\n\
          # System prompts for run, one per alias: name = \"path\". Pick one with\n\
          # run --prompt <alias>. Without entries here the only alias is\n\
-         # default, pointing to .kb-meta/pipeline/prompt.md.\n\
+         # default, pointing to .kb-meta/pipeline/prompt.md. Entries replace\n\
+         # that list, so keep a default line if run.prompt is not set.\n\
+         # default = \".kb-meta/pipeline/prompt.md\"\n\
          # tech = \".kb-meta/pipeline/prompts/tech.md\"\n\
          # article = \".kb-meta/pipeline/prompts/article.md\"\n",
     );
@@ -681,6 +683,11 @@ max_chars = 4000
         assert_eq!(
             c.prompt_path("tech").unwrap(),
             PathBuf::from("/kb/.kb-meta/pipeline/prompts/tech.md")
+        );
+        // The alias `run` uses by default must survive uncommenting.
+        assert_eq!(
+            c.prompt_path(c.run.prompt.as_deref().unwrap()).unwrap(),
+            PathBuf::from("/kb/.kb-meta/pipeline/prompt.md")
         );
     }
 }
