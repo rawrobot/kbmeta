@@ -4,6 +4,7 @@
 
 mod config;
 mod ingest;
+mod init;
 mod prepare;
 mod run;
 mod search;
@@ -12,6 +13,7 @@ mod vocab_apply;
 
 pub use config::ShowConfig;
 pub use ingest::Ingest;
+pub use init::Init;
 pub use prepare::Prepare;
 pub use run::Run;
 pub use search::Search;
@@ -26,6 +28,9 @@ use std::path::Path;
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Create .kb-meta/ with an example config.toml, and inbox/
+    Init(Init),
+
     /// Print the JSON Schema sent to the LLM
     Prepare(Prepare),
 
@@ -57,6 +62,7 @@ impl Command {
     /// file each command falls back to for missing flags.
     pub fn run(self, vocab: VocabFile, vocab_path: &Path, cfg: &ConfigFile) -> Result<()> {
         match self {
+            Command::Init(_) => unreachable!("init runs before config and vocabulary load"),
             Command::Prepare(cmd) => cmd.run(cfg),
             Command::Ingest(cmd) => cmd.run(vocab, cfg),
             Command::Run(cmd) => cmd.run(vocab, cfg),

@@ -39,6 +39,10 @@ struct Cli {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    // `init` creates `.kb-meta/`, so it must run without config or vocabulary.
+    if let cmd::Command::Init(init) = cli.command {
+        return init.run(&cli.root);
+    }
     let cfg = ConfigFile::load(&cli.root)?;
     let vocab_path = pick(cli.vocab, cfg.vocab.clone(), cfg.at(config::defaults::VOCAB));
     let vocab = VocabFile::load(&vocab_path)?;
@@ -87,6 +91,8 @@ mod tests {
             &["okf-meta", "-v", "v.yaml", "config"],
             &["okf-meta", "--root", "/kb", "run", "-i", "inbox"],
             &["okf-meta", "config"],
+            &["okf-meta", "init"],
+            &["okf-meta", "--root", "/kb", "init"],
             &["okf-meta", "search", "+shell linux -windows", "kb", "stage"],
             &["okf-meta", "tag-audit", "--dump", "--max-chars", "5000"],
         ] {

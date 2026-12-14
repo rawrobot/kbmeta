@@ -182,6 +182,30 @@ pub fn pick<T>(cli: Option<T>, file: Option<T>, default: T) -> T {
     cli.or(file).unwrap_or(default)
 }
 
+/// The commented example `config.toml` written by `okf-meta init`: every key
+/// with its built-in default, commented out, under a one-line explanation.
+/// Built from the same key list as `okf-meta config`, so it can't drift.
+pub fn example_config() -> String {
+    let mut out = String::from(
+        "# okf-meta settings for this knowledge base.\n\
+         # Every key is optional; the values shown are the built-in defaults.\n\
+         # Precedence: command-line flag > env var > this file > default.\n\
+         # Relative paths are relative to the knowledge-base root (the folder\n\
+         # holding .kb-meta/), not to this file.\n",
+    );
+    let mut section = "";
+    for e in ConfigFile::default().effective_with(|_| None) {
+        let (sec, name) = e.key.split_once('.').unwrap_or(("", e.key));
+        if sec != section {
+            out.push_str(&format!("\n[{sec}]\n"));
+            section = sec;
+        }
+        let value = e.value.as_deref().unwrap_or("(unset)");
+        out.push_str(&format!("\n# {}\n# {name} = {value}\n", e.help));
+    }
+    out
+}
+
 /// Where an effective setting came from, for `okf-meta config`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
@@ -532,5 +556,42 @@ max_chars = 4000
         assert_eq!(pick(Some(1), Some(2), 3), 1);
         assert_eq!(pick(None, Some(2), 3), 2);
         assert_eq!(pick(None, None, 3), 3);
+    }
+
+    #[test]
+    fn example_config_parses_and_names_every_key() {
+        let text = example_config();
+        // All keys commented out: parses to an empty config.
+        let c = ConfigFile::parse(&text, Path::new("/kb")).unwrap();
+        assert!(c.paths.inbox.is_none() && c.llm.endpoint.is_none());
+        for e in ConfigFile::default().effective_with(|_| None) {
+            let name = e.key.rsplit('.').next().unwrap();
+            assert!(text.contains(&format!("# {name} =")), "missing {}", e.key);
+        }
+        assert!(text.contains("# inbox = \"inbox\""), "{text}");
+    }
+
+    #[test]
+    fn example_config_uncommented_is_valid() {
+        // Uncommenting every key line must give a file the parser accepts
+        // (catches a typo in a key or a badly quoted default).
+        let text: String = example_config()
+            .lines()
+            .map(|l| match l.strip_prefix("# ") {
+                Some(kv)
+                    if kv.split_once(" = ").is_some_and(|(k, v)| {
+                        k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
+                            && v != "(unset)"
+                    }) =>
+                {
+                    kv.to_string()
+                }
+                _ => l.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let c = ConfigFile::parse(&text, Path::new("/kb")).unwrap();
+        assert_eq!(c.paths.inbox, Some(PathBuf::from("/kb/inbox")));
+        assert_eq!(c.run.max_chars, Some(defaults::RUN_MAX_CHARS));
     }
 }
