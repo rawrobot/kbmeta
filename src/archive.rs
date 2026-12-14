@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 /// Archive folder for one batch.
 ///
 /// Remembers the batch's input root so archived files keep their sub-folder
-/// layout: `raw/a/b.md` processed from `raw` is stored as `<archive>/a/b.md`.
+/// layout: `inbox/a/b.md` processed from `inbox` is stored as `<archive>/a/b.md`.
 pub struct Archive {
     dir: PathBuf,
     input_root: PathBuf,
@@ -102,27 +102,27 @@ mod tests {
 
     #[test]
     fn destination_keeps_relative_path_for_folder_input() {
-        let dest = archive("raw").destination(Path::new("raw/a/b.md"));
+        let dest = archive("inbox").destination(Path::new("inbox/a/b.md"));
         assert_eq!(dest, Path::new("archive/a/b.md"));
     }
 
     #[test]
     fn destination_uses_file_name_for_single_file_input() {
-        let dest = archive("raw/a/b.md").destination(Path::new("raw/a/b.md"));
+        let dest = archive("inbox/a/b.md").destination(Path::new("inbox/a/b.md"));
         assert_eq!(dest, Path::new("archive/b.md"));
     }
 
     #[test]
     fn destination_never_escapes_archive_for_foreign_path() {
-        let dest = archive("raw").destination(Path::new("/elsewhere/x.md"));
+        let dest = archive("inbox").destination(Path::new("/elsewhere/x.md"));
         assert_eq!(dest, Path::new("archive/x.md"));
     }
 
     #[test]
     fn store_moves_file_into_nested_archive_path() {
         let tmp = TempDir::new("archive-store");
-        let input = tmp.path().join("raw");
-        let src = tmp.write("raw/sub/note.md", "hello");
+        let input = tmp.path().join("inbox");
+        let src = tmp.write("inbox/sub/note.md", "hello");
         let arch = Archive::new(&tmp.path().join("archive"), &input).unwrap();
 
         let dest = arch.store(&src).unwrap();

@@ -440,8 +440,8 @@ mod tests {
         let s = parse_run(&[]).settings(&cfg);
         assert_eq!(s.input, PathBuf::from("/kb/inbox"));
         assert_eq!(s.dumps_dir, PathBuf::from("/kb/.kb-meta/pipeline/dumps"));
-        let cfg =
-            ConfigFile::parse("[paths]\ninbox = \"in\"\ndumps = \"d\"\n", Path::new("/kb")).unwrap();
+        let cfg = ConfigFile::parse("[paths]\ninbox = \"in\"\ndumps = \"d\"\n", Path::new("/kb"))
+            .unwrap();
         let s = parse_run(&[]).settings(&cfg);
         assert_eq!(s.input, PathBuf::from("/kb/in"));
         assert_eq!(s.dumps_dir, PathBuf::from("/kb/d"));
@@ -478,10 +478,10 @@ mod tests {
     #[test]
     fn staged_and_skipped_files_are_archived_failed_ones_are_not() {
         let tmp = TempDir::new("batch-archive");
-        let input = tmp.path().join("raw");
-        let ok = tmp.write("raw/ok.md", "");
-        let skip = tmp.write("raw/skip.md", "");
-        let bad = tmp.write("raw/bad.md", "");
+        let input = tmp.path().join("inbox");
+        let ok = tmp.write("inbox/ok.md", "");
+        let skip = tmp.write("inbox/skip.md", "");
+        let bad = tmp.write("inbox/bad.md", "");
         let archive = Archive::new(&tmp.path().join("archive"), &input).unwrap();
 
         let mut s = BatchStats::default();

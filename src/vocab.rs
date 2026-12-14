@@ -638,7 +638,12 @@ tags:
     fn known_tag_inside_compound_candidate() {
         let v = vocab(COMPOUND_VOCAB);
         let c = v.classify(
-            &strings(&["petalinux-cache", "yocto-cache", "ci-cd-pipeline", "http-api"]),
+            &strings(&[
+                "petalinux-cache",
+                "yocto-cache",
+                "ci-cd-pipeline",
+                "http-api",
+            ]),
             &MentionText::new("Speed up PetaLinux builds with the Yocto sstate cache."),
             5,
             5,
@@ -647,14 +652,24 @@ tags:
         // The compound itself may still be a new concept: it stays a candidate.
         assert_eq!(
             c.candidates,
-            ["petalinux-cache", "yocto-cache", "ci-cd-pipeline", "http-api"]
+            [
+                "petalinux-cache",
+                "yocto-cache",
+                "ci-cd-pipeline",
+                "http-api"
+            ]
         );
     }
 
     #[test]
     fn compound_part_still_needs_evidence() {
         let v = vocab(COMPOUND_VOCAB);
-        let c = v.classify(&strings(&["yocto-cache"]), &MentionText::new("cache only"), 5, 5);
+        let c = v.classify(
+            &strings(&["yocto-cache"]),
+            &MentionText::new("cache only"),
+            5,
+            5,
+        );
         assert!(c.known.is_empty(), "{c:?}");
         assert_eq!(c.candidates, ["yocto-cache"]);
     }
@@ -786,7 +801,7 @@ tags:
 
     #[test]
     fn shipped_vocab_renders_and_reloads() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("vocab.yaml");
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".kb-meta/vocab/vocab.yaml");
         let v = VocabFile::load(&path).unwrap();
         let back: VocabFile = serde_yaml::from_str(&v.render()).unwrap();
         assert_eq!(back.tags.len(), v.tags.len());
@@ -812,7 +827,8 @@ tags:
 
     #[test]
     fn shipped_schema_has_tags_only() {
-        let schema: Value = serde_yaml::from_str(include_str!("../schema.yaml")).unwrap();
+        let schema: Value =
+            serde_yaml::from_str(include_str!("../.kb-meta/pipeline/schema.yaml")).unwrap();
         let props = schema["properties"].as_object().unwrap();
         let mut keys: Vec<&str> = props.keys().map(String::as_str).collect();
         keys.sort();
@@ -822,7 +838,8 @@ tags:
 
     #[test]
     fn shipped_vocab_loads() {
-        let v: VocabFile = serde_yaml::from_str(include_str!("../vocab.yaml")).unwrap();
+        let v: VocabFile =
+            serde_yaml::from_str(include_str!("../.kb-meta/vocab/vocab.yaml")).unwrap();
         assert!(!v.tags.is_empty());
     }
 }

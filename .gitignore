@@ -1,4 +1,6 @@
 /target
 /stage
-/raw
-/vocab.yaml.bak
+/inbox
+/.kb-meta/pipeline/dumps
+/.kb-meta/vocab/backups
+/.rtk

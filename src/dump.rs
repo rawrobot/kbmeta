@@ -169,11 +169,11 @@ mod tests {
         let doc = "# WAL\n```bash\nsqlite3 app.db\n```\n";
 
         let path = RequestDump::new(tmp.path())
-            .write(Path::new("raw/wal.md"), &s, "SYSTEM RULES", doc, &schema)
+            .write(Path::new("inbox/wal.md"), &s, "SYSTEM RULES", doc, &schema)
             .unwrap();
         let text = fs::read_to_string(path).unwrap();
 
-        assert!(text.contains("- source: raw/wal.md"), "{text}");
+        assert!(text.contains("- source: inbox/wal.md"), "{text}");
         assert!(text.contains("- POST http://127.0.0.1:9/v1/chat/completions"));
         assert!(text.contains("- model: test-model"));
         assert!(text.contains("## System prompt\n\n```text\nSYSTEM RULES\n```"));

@@ -44,7 +44,11 @@ fn main() -> Result<()> {
         return init.run(&cli.root);
     }
     let cfg = ConfigFile::load(&cli.root)?;
-    let vocab_path = pick(cli.vocab, cfg.vocab.clone(), cfg.at(config::defaults::VOCAB));
+    let vocab_path = pick(
+        cli.vocab,
+        cfg.vocab.clone(),
+        cfg.at(config::defaults::VOCAB),
+    );
     let vocab = VocabFile::load(&vocab_path)?;
     cli.command.run(vocab, &vocab_path, &cfg)
 }

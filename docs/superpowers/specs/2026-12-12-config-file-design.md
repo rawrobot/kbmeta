@@ -1,5 +1,7 @@
 # Config file (`okf-meta.toml`) — design
 
+> Superseded in part by 2026-12-14-kb-meta-folder-design.md (file location, --config, path resolution).
+
 ## Why
 
 `run` has ~15 flags, `ingest` repeats stage/queue paths, and `tag-audit`

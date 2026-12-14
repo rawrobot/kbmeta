@@ -425,9 +425,15 @@ mod tests {
     #[test]
     fn unique_path_uses_extension_and_counter() {
         let tmp = TempDir::new("unique-path");
-        assert_eq!(unique_path(tmp.path(), "a", "yaml"), tmp.path().join("a.yaml"));
+        assert_eq!(
+            unique_path(tmp.path(), "a", "yaml"),
+            tmp.path().join("a.yaml")
+        );
         tmp.write("a.yaml", "");
-        assert_eq!(unique_path(tmp.path(), "a", "yaml"), tmp.path().join("a_2.yaml"));
+        assert_eq!(
+            unique_path(tmp.path(), "a", "yaml"),
+            tmp.path().join("a_2.yaml")
+        );
     }
     use serde_json::Value;
 

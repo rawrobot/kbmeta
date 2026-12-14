@@ -231,7 +231,7 @@ mod tests {
     #[test]
     fn already_staged_source_is_skipped_without_calling_llm() {
         let tmp = TempDir::new("skip");
-        let src = tmp.write("raw/doc.md", "# Same content\n");
+        let src = tmp.write("inbox/doc.md", "# Same content\n");
         let existing = stage_existing(&tmp, "# Same content\n");
 
         let outcome = offline_pipeline(&tmp, false).process(&src).unwrap();
@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn force_reprocesses_already_staged_source() {
         let tmp = TempDir::new("force");
-        let src = tmp.write("raw/doc.md", "# Same content\n");
+        let src = tmp.write("inbox/doc.md", "# Same content\n");
         stage_existing(&tmp, "# Same content\n");
 
         // With --force the duplicate check is bypassed and the (offline) LLM
@@ -268,7 +268,7 @@ mod tests {
     #[test]
     fn request_is_dumped_even_when_llm_call_fails() {
         let tmp = TempDir::new("dump-fail");
-        let src = tmp.write("raw/doc.md", "# Doc\n");
+        let src = tmp.write("inbox/doc.md", "# Doc\n");
         let dump = RequestDump::new(&tmp.path().join("stage"));
 
         let err = offline_pipeline(&tmp, false)
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn skipped_source_makes_no_request_and_no_dump() {
         let tmp = TempDir::new("dump-skip");
-        let src = tmp.write("raw/doc.md", "# Same\n");
+        let src = tmp.write("inbox/doc.md", "# Same\n");
         stage_existing(&tmp, "# Same\n");
         let dump = RequestDump::new(&tmp.path().join("stage"));
 
@@ -299,7 +299,7 @@ mod tests {
     #[test]
     fn no_dump_without_opt_in() {
         let tmp = TempDir::new("dump-off");
-        let src = tmp.write("raw/doc.md", "# Doc\n");
+        let src = tmp.write("inbox/doc.md", "# Doc\n");
         let _ = offline_pipeline(&tmp, false).process(&src);
         assert!(dumps_in(&tmp).is_empty());
     }
@@ -312,7 +312,7 @@ mod tests {
             "# Title\n{}\n## Late heading\n{tail}\n",
             "line\n".repeat(500)
         );
-        let src = tmp.write("raw/doc.md", &doc);
+        let src = tmp.write("inbox/doc.md", &doc);
         let dump = RequestDump::new(&tmp.path().join("stage"));
 
         // The LLM call fails (offline), but the dump shows what was sent.
@@ -330,7 +330,7 @@ mod tests {
 
     /// Text of the single request dump written for `doc` by `pipeline`.
     fn dumped_request(tmp: &TempDir, pipeline: Pipeline, doc: &str) -> String {
-        let src = tmp.write("raw/doc.md", doc);
+        let src = tmp.write("inbox/doc.md", doc);
         let dump = RequestDump::new(&tmp.path().join("stage"));
         let _ = pipeline.with_request_dump(dump).process(&src);
         let name = &dumps_in(tmp)[0];
@@ -349,7 +349,7 @@ mod tests {
     #[test]
     fn changed_source_is_not_skipped() {
         let tmp = TempDir::new("changed");
-        let src = tmp.write("raw/doc.md", "# Edited content\n");
+        let src = tmp.write("inbox/doc.md", "# Edited content\n");
         stage_existing(&tmp, "# Original content\n");
 
         let err = offline_pipeline(&tmp, false).process(&src).unwrap_err();

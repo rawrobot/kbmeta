@@ -10,10 +10,10 @@
 use crate::config::{ConfigFile, defaults, pick};
 use crate::stage::unique_path;
 use crate::vocab::VocabFile;
-use chrono::Local;
 use crate::vocab_apply::advice::parse_reply;
 use crate::vocab_apply::plan::ApplyPlan;
 use anyhow::{Context, Result, bail};
+use chrono::Local;
 use clap::Args;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -259,8 +259,20 @@ mod tests {
     #[test]
     fn two_writes_in_one_second_keep_both_backups() {
         let (_dir, path) = setup();
-        run(&path, "{action: add, canonical: rauc, kind: tool}", "", false).unwrap();
-        run(&path, "{action: add, canonical: yocto, kind: tool}", "", false).unwrap();
+        run(
+            &path,
+            "{action: add, canonical: rauc, kind: tool}",
+            "",
+            false,
+        )
+        .unwrap();
+        run(
+            &path,
+            "{action: add, canonical: yocto, kind: tool}",
+            "",
+            false,
+        )
+        .unwrap();
         assert_eq!(backups(&path).len(), 2);
     }
 

@@ -247,24 +247,21 @@ impl ConfigFile {
         fn text<T: std::fmt::Debug>(v: &T) -> String {
             format!("{v:?}") // strings and paths come out quoted, numbers/bools bare
         }
-        let one = |key,
-                   env_var: Option<&str>,
-                   file: Option<String>,
-                   default: Option<String>,
-                   help| {
-            let from_env = env_var.and_then(&env);
-            let (value, source) = match (from_env, file) {
-                (Some(v), _) => (Some(text(&v)), Source::Env),
-                (None, Some(v)) => (Some(v), Source::File),
-                (None, None) => (default, Source::Default),
+        let one =
+            |key, env_var: Option<&str>, file: Option<String>, default: Option<String>, help| {
+                let from_env = env_var.and_then(&env);
+                let (value, source) = match (from_env, file) {
+                    (Some(v), _) => (Some(text(&v)), Source::Env),
+                    (None, Some(v)) => (Some(v), Source::File),
+                    (None, None) => (default, Source::Default),
+                };
+                Effective {
+                    key,
+                    value,
+                    source,
+                    help,
+                }
             };
-            Effective {
-                key,
-                value,
-                source,
-                help,
-            }
-        };
         let path = |p: &Option<PathBuf>| p.as_ref().map(|p| text(&p.display().to_string()));
         let def = |s: &str| Some(text(&s));
         vec![
@@ -580,8 +577,7 @@ max_chars = 4000
             .map(|l| match l.strip_prefix("# ") {
                 Some(kv)
                     if kv.split_once(" = ").is_some_and(|(k, v)| {
-                        k.chars().all(|c| c.is_ascii_lowercase() || c == '_')
-                            && v != "(unset)"
+                        k.chars().all(|c| c.is_ascii_lowercase() || c == '_') && v != "(unset)"
                     }) =>
                 {
                     kv.to_string()

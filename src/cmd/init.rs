@@ -81,6 +81,9 @@ mod tests {
             "[llm]\nmodel = \"mine\"\n"
         );
         let out = String::from_utf8(out).unwrap();
-        assert!(out.contains("skipped") && out.contains("config.toml"), "{out}");
+        assert!(
+            out.contains("skipped") && out.contains("config.toml"),
+            "{out}"
+        );
     }
 }
