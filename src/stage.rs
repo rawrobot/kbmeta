@@ -320,15 +320,20 @@ struct QueueLine<'a> {
 }
 
 /// `<dir>/<stem>.md`, or `<stem>_2.md`, `<stem>_3.md`... if taken.
-///
-/// Never overwrites: used for staged notes and for request dumps, which can
-/// share a name (two notes with the same proposed filename, two requests in
-/// the same second).
 pub fn unique_md_path(dir: &Path, stem: &str) -> PathBuf {
-    let mut candidate = dir.join(format!("{}.md", stem));
+    unique_path(dir, stem, "md")
+}
+
+/// `<dir>/<stem>.<ext>`, or `<stem>_2.<ext>`, `<stem>_3.<ext>`... if taken.
+///
+/// Never overwrites: used for staged notes, request dumps and vocabulary
+/// backups, which can share a name (two notes with the same proposed
+/// filename, two requests or two vocab writes in the same second).
+pub fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    let mut candidate = dir.join(format!("{stem}.{ext}"));
     let mut counter = 2usize;
     while candidate.exists() {
-        candidate = dir.join(format!("{}_{}.md", stem, counter));
+        candidate = dir.join(format!("{stem}_{counter}.{ext}"));
         counter += 1;
     }
     candidate
@@ -416,6 +421,14 @@ mod tests {
     use super::*;
     use crate::test_util::TempDir;
     use crate::vocab::VocabFile;
+
+    #[test]
+    fn unique_path_uses_extension_and_counter() {
+        let tmp = TempDir::new("unique-path");
+        assert_eq!(unique_path(tmp.path(), "a", "yaml"), tmp.path().join("a.yaml"));
+        tmp.write("a.yaml", "");
+        assert_eq!(unique_path(tmp.path(), "a", "yaml"), tmp.path().join("a_2.yaml"));
+    }
     use serde_json::Value;
 
     fn vocab() -> CompiledVocab {

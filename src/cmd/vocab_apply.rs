@@ -2,10 +2,15 @@
 //!
 //! Reads the reply, validates every line ([`crate::vocab_apply`]), then
 //! rewrites `vocab.yaml` in its fixed layout, keeping the old file as
-//! `vocab.yaml.bak`. Any invalid line stops the command before anything is
-//! written. `--dry-run` prints the changes and a line diff instead.
+//! `<backups>/vocab-YYMMDD_HHMMSS.yaml` (`paths.backups`, default
+//! `.kb-meta/vocab/backups`). Any invalid line stops the command before
+//! anything is written. `--dry-run` prints the changes and a line diff
+//! instead.
 
+use crate::config::{ConfigFile, defaults, pick};
+use crate::stage::unique_path;
 use crate::vocab::VocabFile;
+use chrono::Local;
 use crate::vocab_apply::advice::parse_reply;
 use crate::vocab_apply::plan::ApplyPlan;
 use anyhow::{Context, Result, bail};
@@ -25,16 +30,24 @@ pub struct VocabApply {
 }
 
 impl VocabApply {
-    pub fn run(self, vocab: VocabFile, vocab_path: &Path) -> Result<()> {
-        self.execute(vocab, vocab_path, &mut io::stdin(), &mut io::stdout())
+    pub fn run(self, vocab: VocabFile, vocab_path: &Path, cfg: &ConfigFile) -> Result<()> {
+        let backups = pick(None, cfg.paths.backups.clone(), cfg.at(defaults::BACKUPS));
+        self.execute(
+            vocab,
+            vocab_path,
+            &backups,
+            &mut io::stdin(),
+            &mut io::stdout(),
+        )
     }
 
     /// The command with its streams injected (testable). `input` is read
-    /// only when the reply is `-`.
+    /// only when the reply is `-`. The old vocabulary is kept in `backups`.
     fn execute(
         self,
         vocab: VocabFile,
         vocab_path: &Path,
+        backups: &Path,
         input: &mut dyn Read,
         out: &mut dyn Write,
     ) -> Result<()> {
@@ -77,20 +90,29 @@ impl VocabApply {
         if self.dry_run {
             write!(out, "{}", line_diff(&old_text, &new_text))?;
         } else {
-            let mut bak = vocab_path.as_os_str().to_owned();
-            bak.push(".bak");
-            fs::write(&bak, &old_text).with_context(|| format!("Failed to write {:?}", bak))?;
+            let bak = backup_vocab(backups, &old_text)?;
             new.save(vocab_path)?;
             writeln!(
                 out,
                 "Written {} (old file: {})",
                 vocab_path.display(),
-                PathBuf::from(bak).display()
+                bak.display()
             )?;
         }
         writeln!(out, "{}", plan.summary())?;
         Ok(())
     }
+}
+
+/// Keep `old_text` as `<backups>/vocab-YYMMDD_HHMMSS.yaml` (local time;
+/// `_2`, `_3`... when two writes share a second), creating the folder.
+fn backup_vocab(backups: &Path, old_text: &str) -> Result<PathBuf> {
+    fs::create_dir_all(backups)
+        .with_context(|| format!("Failed to create backup folder {:?}", backups))?;
+    let stem = format!("vocab-{}", Local::now().format("%y%m%d_%H%M%S"));
+    let path = unique_path(backups, &stem, "yaml");
+    fs::write(&path, old_text).with_context(|| format!("Failed to write {:?}", path))?;
+    Ok(path)
 }
 
 /// Lines removed (`-`) and added (`+`) between `old` and `new`, in file
@@ -157,14 +179,23 @@ mod tests {
         cmd.execute(
             VocabFile::load(path).unwrap(),
             path,
+            &path.with_file_name("backups"),
             &mut stdin.as_bytes(),
             &mut out,
         )?;
         Ok(String::from_utf8(out).unwrap())
     }
 
-    fn bak(path: &Path) -> PathBuf {
-        path.with_file_name("vocab.yaml.bak")
+    /// File names in the backups folder next to `path`; empty if absent.
+    fn backups(path: &Path) -> Vec<String> {
+        let Ok(dir) = fs::read_dir(path.with_file_name("backups")) else {
+            return vec![];
+        };
+        let mut names: Vec<String> = dir
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -180,11 +211,11 @@ mod tests {
         assert!(out.contains("+  - canonical: rauc"), "{out}");
         assert!(out.contains("[VOCAB-APPLY] 1 added"), "{out}");
         assert_eq!(fs::read_to_string(&path).unwrap(), VOCAB);
-        assert!(!bak(&path).exists());
+        assert!(!path.with_file_name("backups").exists());
     }
 
     #[test]
-    fn apply_writes_backup_and_new_file() {
+    fn apply_writes_timestamped_backup_and_new_file() {
         let (_dir, path) = setup();
         let out = run(
             &path,
@@ -194,7 +225,17 @@ mod tests {
         )
         .unwrap();
         assert!(out.contains("add rauc [tool]"), "{out}");
-        assert_eq!(fs::read_to_string(bak(&path)).unwrap(), VOCAB);
+        let names = backups(&path);
+        assert_eq!(names.len(), 1, "{names:?}");
+        let name = &names[0];
+        assert!(
+            name.starts_with("vocab-")
+                && name.ends_with(".yaml")
+                && name.len() == "vocab-YYMMDD_HHMMSS.yaml".len(),
+            "{name}"
+        );
+        let backup = path.with_file_name("backups").join(name);
+        assert_eq!(fs::read_to_string(backup).unwrap(), VOCAB);
         let v = VocabFile::load(&path).unwrap().compile();
         assert_eq!(v.resolve("rauc"), Some("rauc"));
         assert_eq!(v.resolve("rust"), Some("rust"));
@@ -212,7 +253,15 @@ mod tests {
         .unwrap_err();
         assert!(format!("{err:#}").contains("line 2"), "{err:#}");
         assert_eq!(fs::read_to_string(&path).unwrap(), VOCAB);
-        assert!(!bak(&path).exists());
+        assert!(backups(&path).is_empty());
+    }
+
+    #[test]
+    fn two_writes_in_one_second_keep_both_backups() {
+        let (_dir, path) = setup();
+        run(&path, "{action: add, canonical: rauc, kind: tool}", "", false).unwrap();
+        run(&path, "{action: add, canonical: yocto, kind: tool}", "", false).unwrap();
+        assert_eq!(backups(&path).len(), 2);
     }
 
     #[test]

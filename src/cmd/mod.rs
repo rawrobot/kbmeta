@@ -62,7 +62,7 @@ impl Command {
             Command::Run(cmd) => cmd.run(vocab, cfg),
             Command::Search(cmd) => cmd.run(vocab, cfg),
             Command::TagAudit(cmd) => cmd.run(vocab, cfg),
-            Command::VocabApply(cmd) => cmd.run(vocab, vocab_path),
+            Command::VocabApply(cmd) => cmd.run(vocab, vocab_path, cfg),
             Command::Config(cmd) => cmd.run(cfg),
         }
     }
