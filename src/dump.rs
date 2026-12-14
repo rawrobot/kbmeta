@@ -13,7 +13,7 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Writes request dumps into one folder (the stage folder by default).
+/// Writes request dumps into one folder (`paths.dumps`, `.kb-meta/pipeline/dumps` by default).
 pub struct RequestDump {
     dir: PathBuf,
 }

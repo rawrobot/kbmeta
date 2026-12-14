@@ -9,7 +9,7 @@ use crate::llama::LlamaServer;
 use crate::pipeline::{self, Outcome, Pipeline};
 use crate::stage::Stage;
 use crate::vocab::VocabFile;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,8 +20,9 @@ use std::time::Duration;
 #[derive(Args)]
 pub struct Run {
     /// Path to a single .md file OR a folder containing .md files
+    /// [config: paths.inbox; default: inbox]
     #[arg(short, long)]
-    input: PathBuf,
+    input: Option<PathBuf>,
 
     /// Base system prompt file [config: paths.prompt; default: .kb-meta/pipeline/prompt.md]
     #[arg(short, long)]
@@ -68,8 +69,8 @@ pub struct Run {
     #[arg(long)]
     force: bool,
 
-    /// Debug: write each full LLM request to <stage-dir>/reqYYMMDD_HHMMSS.md
-    /// [config: run.dump_requests]
+    /// Debug: write each full LLM request to <dumps>/reqYYMMDD_HHMMSS.md
+    /// [config: run.dump_requests, paths.dumps; default dumps: .kb-meta/pipeline/dumps]
     #[arg(long)]
     dump_requests: bool,
 
@@ -100,6 +101,7 @@ pub struct RunSettings {
     pub stage_dir: PathBuf,
     pub new_terms_queue: PathBuf,
     pub archive_dir: Option<PathBuf>,
+    pub dumps_dir: PathBuf,
     pub force: bool,
     pub dump_requests: bool,
     pub max_chars: usize,
@@ -118,7 +120,7 @@ impl Run {
                 .and_then(|var| std::env::var(var).ok())
         });
         RunSettings {
-            input: self.input,
+            input: pick(self.input, cfg.paths.inbox.clone(), cfg.at(defaults::INBOX)),
             prompt: pick(
                 self.prompt,
                 cfg.paths.prompt.clone(),
@@ -148,6 +150,7 @@ impl Run {
                 cfg.at(defaults::QUEUE),
             ),
             archive_dir: self.archive_dir.or_else(|| cfg.paths.archive.clone()),
+            dumps_dir: pick(None, cfg.paths.dumps.clone(), cfg.at(defaults::DUMPS)),
             force: self.force,
             dump_requests: pick(
                 self.dump_requests.then_some(true),
@@ -179,6 +182,9 @@ impl RunSettings {
     /// setup errors (missing prompt/schema, unwritable stage...) abort the
     /// command.
     pub fn run(self, vocab: VocabFile) -> Result<()> {
+        if !self.input.exists() {
+            bail!("Input {:?} not found", self.input);
+        }
         let base_prompt = fs::read_to_string(&self.prompt)
             .with_context(|| format!("Failed to read {:?}", self.prompt))?;
         let schema = VocabFile::load_llm_schema(&self.schema)?;
@@ -193,7 +199,7 @@ impl RunSettings {
             .transpose()?;
 
         // Never read our own output folders back in as input.
-        let mut excluded = vec![stage.dir()];
+        let mut excluded = vec![stage.dir(), self.dumps_dir.as_path()];
         if let Some(a) = &archive {
             excluded.push(a.dir());
         }
@@ -206,10 +212,9 @@ impl RunSettings {
         let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force)
             .with_digest(Digest::new(self.max_chars));
         if self.dump_requests {
-            // Dumps go next to the staged notes. `Stage::open` ignores them
-            // (no `source_hash`), and `collect_markdown` never reads the
-            // stage folder as input.
-            pipeline = pipeline.with_request_dump(RequestDump::new(&self.stage_dir));
+            // Dumps go to their own folder (`.kb-meta/pipeline/dumps` by
+            // default), which `collect_markdown` never reads as input.
+            pipeline = pipeline.with_request_dump(RequestDump::new(&self.dumps_dir));
         }
         let mut stats = BatchStats::default();
         for file in &files {
@@ -307,7 +312,7 @@ mod tests {
             #[command(flatten)]
             run: Run,
         }
-        let args = [&["test", "--input", "raw"][..], extra].concat();
+        let args = [&["test"][..], extra].concat();
         Wrapper::try_parse_from(args).unwrap().run
     }
 
@@ -427,6 +432,37 @@ mod tests {
             s.new_terms_queue,
             PathBuf::from("/kb/.kb-meta/vocab/new_terms.jsonl")
         );
+    }
+
+    #[test]
+    fn input_defaults_to_inbox_and_dumps_to_meta() {
+        let cfg = ConfigFile::parse("", Path::new("/kb")).unwrap();
+        let s = parse_run(&[]).settings(&cfg);
+        assert_eq!(s.input, PathBuf::from("/kb/inbox"));
+        assert_eq!(s.dumps_dir, PathBuf::from("/kb/.kb-meta/pipeline/dumps"));
+        let cfg =
+            ConfigFile::parse("[paths]\ninbox = \"in\"\ndumps = \"d\"\n", Path::new("/kb")).unwrap();
+        let s = parse_run(&[]).settings(&cfg);
+        assert_eq!(s.input, PathBuf::from("/kb/in"));
+        assert_eq!(s.dumps_dir, PathBuf::from("/kb/d"));
+        let s = parse_run(&["-i", "x.md"]).settings(&cfg);
+        assert_eq!(s.input, PathBuf::from("x.md"));
+    }
+
+    #[test]
+    fn missing_input_is_error_naming_path() {
+        let tmp = TempDir::new("run-noinbox");
+        let cfg = ConfigFile::parse("", tmp.path()).unwrap();
+        let vocab = VocabFile {
+            tags: vec![],
+            rejected: vec![],
+        };
+        let err = parse_run(&[])
+            .settings(&cfg)
+            .run(vocab)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("inbox") && err.contains("not found"), "{err}");
     }
 
     #[test]
