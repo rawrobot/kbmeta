@@ -67,14 +67,16 @@ keeps its name (`okf-meta`).
 <root>/
   .kb-meta/
     config.toml              settings (all keys optional)
-    prompt.md                system prompt for `run`
-    tag_audit_prompt.md      prompt for `tag-audit`
-    schema.yaml
-    vocab.yaml
-    new_terms.jsonl          vocabulary candidate queue (moved out of stage/)
-    tag_audit_request.md     `tag-audit` output
-    backups/vocab-YYMMDD_HHMMSS.yaml
-    dumps/reqYYMMDD_HHMMSS.md
+    pipeline/                note processing (`run`, `ingest`, `prepare`)
+      prompt.md              system prompt for `run`
+      schema.yaml
+      dumps/reqYYMMDD_HHMMSS.md
+    vocab/                   vocabulary review cycle (queue, audit, apply)
+      vocab.yaml
+      new_terms.jsonl        vocabulary candidate queue (moved out of stage/)
+      tag_audit_prompt.md    prompt for `tag-audit`
+      tag_audit_request.md   `tag-audit` output
+      backups/vocab-YYMMDD_HHMMSS.yaml
   inbox/                     input notes (was raw/)
   stage/                     staged notes only — disposable
   archive/                   optional, only when paths.archive is set
@@ -95,7 +97,7 @@ keeps its name (`okf-meta`).
 
 - Relative paths **in the config file** resolve against the root (not the
   config file's folder, as today). So `inbox = "inbox"`,
-  `prompt = ".kb-meta/prompt.md"`.
+  `prompt = ".kb-meta/pipeline/prompt.md"`.
 - Relative paths **on the command line** stay relative to the current
   directory (normal shell behaviour).
 - Built-in defaults are root-relative.
@@ -106,17 +108,17 @@ Precedence unchanged: CLI flag > env var > config file > built-in default.
 
 | Key | Default | Note |
 |---|---|---|
-| `vocab` | `.kb-meta/vocab.yaml` | |
+| `vocab` | `.kb-meta/vocab/vocab.yaml` | |
 | `paths.inbox` | `inbox` | **new**; default for `run --input` |
 | `paths.stage` | `stage` | |
 | `paths.archive` | unset | |
-| `paths.schema` | `.kb-meta/schema.yaml` | |
-| `paths.prompt` | `.kb-meta/prompt.md` | |
-| `paths.queue` | `.kb-meta/new_terms.jsonl` | moved out of stage |
-| `paths.dumps` | `.kb-meta/dumps` | **new**; was the stage folder |
-| `paths.backups` | `.kb-meta/backups` | **new** |
-| `tag_audit.prompt` | `.kb-meta/tag_audit_prompt.md` | |
-| `tag_audit.output` | `.kb-meta/tag_audit_request.md` | |
+| `paths.schema` | `.kb-meta/pipeline/schema.yaml` | |
+| `paths.prompt` | `.kb-meta/pipeline/prompt.md` | |
+| `paths.queue` | `.kb-meta/vocab/new_terms.jsonl` | moved out of stage |
+| `paths.dumps` | `.kb-meta/pipeline/dumps` | **new**; was the stage folder |
+| `paths.backups` | `.kb-meta/vocab/backups` | **new** |
+| `tag_audit.prompt` | `.kb-meta/vocab/tag_audit_prompt.md` | |
+| `tag_audit.output` | `.kb-meta/vocab/tag_audit_request.md` | |
 
 `[llm]`, `[run]` and the remaining `[tag_audit]` keys are unchanged.
 `run --input` becomes optional and falls back to `paths.inbox`.
@@ -153,21 +155,40 @@ the current `# config: <path>` line).
 
 ### This repo
 
-- The repo's working KB moves into the new layout: `okf-meta.toml`,
-  `prompt.md`, `tag_audit_prompt.md`, `schema.yaml`, `vocab.yaml` move into
-  `.kb-meta/` (`git mv`), `okf-meta.toml` becomes `.kb-meta/config.toml`,
+- The repo's working KB moves into the new layout (`git mv`): `prompt.md`,
+  `schema.yaml` into `.kb-meta/pipeline/`; `vocab.yaml`,
+  `tag_audit_prompt.md` into `.kb-meta/vocab/`; `okf-meta.toml` becomes `.kb-meta/config.toml`,
   `raw/` becomes `inbox/`, `stage/new_terms.jsonl` moves to
-  `.kb-meta/new_terms.jsonl`. `vocab.yaml.bak` is deleted.
+  `.kb-meta/vocab/new_terms.jsonl`. `vocab.yaml.bak` is deleted.
   `raw/sqlite_wal_test.md` was already dropped.
-- `.gitignore`: `/inbox`, `/stage`, `/.kb-meta/dumps`, `/.kb-meta/backups`
+- `.gitignore`: `/inbox`, `/stage`, `/.kb-meta/pipeline/dumps`, `/.kb-meta/vocab/backups`
   (replacing `/raw` and `/vocab.yaml.bak`). The rest of `.kb-meta/` is
   tracked.
 - Both tests in `src/vocab.rs` that read the repo's `vocab.yaml` (via
   `CARGO_MANIFEST_DIR` and via `include_str!("../vocab.yaml")`) point at
-  `.kb-meta/vocab.yaml`. With one KB, checking that its live vocabulary
+  `.kb-meta/vocab/vocab.yaml`. With one KB, checking that its live vocabulary
   loads is useful; revisit when shipped defaults appear.
 - Test sources that use `raw/` as a folder name switch to `inbox/` for
   consistency.
+
+### Source layout
+
+The Rust sources mirror the same split (pure move, no behaviour change):
+
+```
+src/
+  main.rs, config.rs, search.rs, test_util.rs
+  cmd/                       one file per subcommand (unchanged)
+  pipeline/                  mod.rs (was pipeline.rs), archive, digest, dump,
+                             llama, stage
+  vocab/                     mod.rs (was vocab.rs), mention,
+                             tag_audit/ (was src/tag_audit/),
+                             apply/ (was src/vocab_apply/)
+```
+
+`mention` goes under `vocab` (the vocabulary uses it; `stage` imports it from
+there). `search` stays top-level: it reads staged notes through the
+vocabulary and belongs to neither side.
 
 ## Left to the builder
 
