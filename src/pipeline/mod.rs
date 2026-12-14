@@ -13,6 +13,7 @@ pub mod dump;
 pub mod llama;
 pub mod stage;
 
+use crate::config::META_DIR;
 use crate::vocab::{CompiledVocab, VocabFile};
 use anyhow::{Context, Result};
 use digest::Digest;
@@ -142,8 +143,8 @@ impl Pipeline {
 ///
 /// * `input` is a file: just that file (whatever its extension, since the
 ///   user named it explicitly).
-/// * `input` is a folder: every `*.md` below it, **excluding** the folders in
-///   `exclude` (the stage and archive folders). Without this, running on `.`
+/// * `input` is a folder: every `*.md` below it, **excluding** any `.kb-meta`
+///   folder and the folders in `exclude` (stage, archive, dumps). Without this, running on `.`
 ///   with the default `./stage` would feed the tool's own output back in as
 ///   input on the next run. Folders are compared by canonical path, so `./stage`,
 ///   `stage` and an absolute path all match. Excluded folders that don't
@@ -166,7 +167,12 @@ pub fn collect_markdown(input: &Path, exclude: &[&Path]) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = WalkDir::new(input)
         .into_iter()
         // `filter_entry` prunes a whole excluded subtree without walking it.
-        .filter_entry(|e| e.depth() == 0 || !e.file_type().is_dir() || !is_excluded(e.path()))
+        // `.kb-meta/` (prompts, review requests, dumps) is never input.
+        .filter_entry(|e| {
+            e.depth() == 0
+                || !e.file_type().is_dir()
+                || (e.file_name() != META_DIR && !is_excluded(e.path()))
+        })
         .filter_map(Result::ok)
         .filter(|e| e.file_type().is_file())
         .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("md"))
@@ -198,6 +204,20 @@ mod tests {
         let files = collect_markdown(root, &[&stage, &archive, Path::new("/does/not/exist")]);
 
         assert_eq!(files, vec![root.join("a.md"), root.join("sub/b.md")]);
+    }
+
+    #[test]
+    fn collect_markdown_never_reads_kb_meta() {
+        // `run -i .` from the KB root must not send prompts, the tag-audit
+        // request or dumps to the LLM as notes.
+        let tmp = TempDir::new("collect-meta");
+        tmp.write("a.md", "");
+        tmp.write(".kb-meta/pipeline/prompt.md", "");
+        tmp.write(".kb-meta/vocab/tag_audit_request.md", "");
+        assert_eq!(
+            collect_markdown(tmp.path(), &[]),
+            vec![tmp.path().join("a.md")]
+        );
     }
 
     #[test]
