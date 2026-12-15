@@ -1,0 +1,80 @@
+# Finding notes in this knowledge base
+
+Instructions for an LLM agent (Codex, Claude Code, ...) asked to **find**
+notes. Your job is to return the notes that match the request, not to
+answer the question from them, and never to change any file.
+
+## Layout
+
+- Run every command from the knowledge-base root: the folder that holds
+  `.kb-meta/`. Elsewhere, add `--root <kb-root>` to `okf-meta`.
+- Notes are Markdown files with YAML frontmatter: `type`, `title`,
+  `description`, `tags` (controlled vocabulary), `candidates` (terms not
+  in the vocabulary yet). The body follows.
+- `.kb-meta/vocab/vocab.yaml` lists every tag (`canonical`) and its
+  synonyms (`aliases`). Read it to pick exact tags.
+- Files without frontmatter (e.g. raw notes in `inbox/`) are not indexed
+  by `okf-meta search`; only `rg` sees them.
+
+## Step 1: metadata search
+
+```
+okf-meta search "<query>" [folders...]     # default folder: .
+```
+
+Query terms, separated by spaces:
+
+- `word`: ranks results. Points per field it matches: tag 3, title word 2,
+  candidate 1, description word 1. With no `+` term, at least one word must
+  match.
+- `+tag`: the note must have this tag or candidate (title and description
+  do not count).
+- `-tag`: the note must not have this tag or candidate.
+
+Synonyms are resolved through the vocabulary (`sh` finds `bash`). Title
+and description words match whole words, ignoring case and simple plurals
+(`service` = `services`), but not other forms (`boot` does not match
+`booting`).
+
+Output, best first:
+
+```
+10  stage/note.md — Note title  [tag:systemd title:service desc:boot]
+7 of 33 notes matched
+```
+
+The number is the score; the brackets say where each term matched.
+
+How to query:
+
+1. Start with 2-4 bare words from the request, as nouns and tool names.
+2. Look up the request's topics in `vocab.yaml`; use the `canonical`
+   spelling. Use `+tag` only when the request clearly demands that topic.
+3. Too many hits: add a `+tag` or `-tag`. No hits: drop words, try
+   synonyms, singular forms, or the word stem as it appears in titles.
+4. Score 1-2 with only `desc:` or `cand:` matches is weak; check those by
+   reading the note's frontmatter before reporting them.
+
+## Step 2: body search with rg
+
+When metadata finds nothing useful, or the request names an exact phrase,
+command, error message or config key, search the note bodies:
+
+```
+rg -i -l "<regex>" --glob '*.md' --glob '!.kb-meta/**' .
+rg -i -n -C2 "<regex>" <file>        # show where it matched
+```
+
+Prefer `-w` for short words. Combine with step 1: run `rg` on the files
+step 1 returned to confirm a guess.
+
+## Report
+
+List at most 10 notes, best first, one line each:
+
+```
+<path> — <title>: <why it matches, in a few words>
+```
+
+Say which queries you ran. If nothing fits, say so and list the closest
+notes; do not invent paths. Do not edit, move or create files.
