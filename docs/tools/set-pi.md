@@ -44,9 +44,17 @@ From the knowledge-base root, with `okf-meta` on `PATH`
 pi -p --provider localanth --model default --thinking off \
    --tools read,bash --no-session --no-context-files \
    --no-extensions --no-mcp --no-skills --no-prompt-templates \
-   "Read .kb-meta/agent/search.md and follow it. Request: <what to find>"
+   @.kb-meta/agent/search.md \
+   "Follow the attached instructions. Request: <what to find> /no_think"
 ```
 
+Result on 2026-12-15: about 40 s, correct query on the first try, the two
+right notes reported in the asked format.
+
+- `@.kb-meta/agent/search.md` attaches the instructions to the prompt.
+  Do not ask the model to read the file itself: with thinking off, Qwen3-4B
+  built the path from pi's own docs folder and gave up.
+- `/no_think` at the end of the request backs up `--thinking off` for Qwen3.
 - `--tools read,bash`: no edit or write tools. `bash` is still
   unrestricted, so try new prompts on a copy of the knowledge base.
 - `--thinking off`: Qwen3 thinks at length by default; most of a run's
@@ -54,3 +62,11 @@ pi -p --provider localanth --model default --thinking off \
 - Add `--agent-dir <dir>` to keep this provider apart from `~/.pi/agent`.
 - `--mode json` prints every step (tool calls and results) as JSON lines,
   useful when a run stalls.
+
+## Server memory
+
+`mistralrs serve -m Qwen/Qwen3-4B --quant 4` grew to 24 GB during long
+runs with thinking on, and the kernel's out-of-memory killer stopped it
+(`journalctl -k | grep -i oom`). With thinking off and the instructions
+attached, a run went from 7.7 GB to 10.3 GB. Cap the context length when
+starting the server (see `mistralrs serve --help`); 16k tokens is enough.
