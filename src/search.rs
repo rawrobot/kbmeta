@@ -99,14 +99,15 @@ impl Query {
         self.required.is_empty() && self.excluded.is_empty() && self.optional.is_empty()
     }
 
-    /// Score and match labels (`tag:x`, `title:x`, ...), or `None` if the
-    /// note fails the filters.
-    fn score(&self, note: &NoteFields) -> Option<(usize, Vec<String>)> {
+    /// Bare terms matched, score and match labels (`tag:x`, `title:x`, ...),
+    /// or `None` if the note fails the filters.
+    fn score(&self, note: &NoteFields) -> Option<(usize, usize, Vec<String>)> {
         let has = |t: &String| note.tags.contains(t) || note.candidates.contains(t);
         if !self.required.iter().all(has) || self.excluded.iter().any(has) {
             return None;
         }
         let mut score = 0;
+        let mut terms = 0;
         let mut matches = Vec::new();
         for t in &self.required {
             let field = if note.tags.contains(t) { "tag" } else { "cand" };
@@ -156,11 +157,12 @@ impl Query {
                 }
             }
             if hits > 0 {
+                terms += 1;
                 score += best + if hits > 1 { EXTRA_FIELD_POINTS } else { 0 };
             }
         }
         let needs_optional = self.required.is_empty() && !self.optional.is_empty();
-        (!needs_optional || score > 0).then_some((score, matches))
+        (!needs_optional || terms > 0).then_some((terms, score, matches))
     }
 }
 
@@ -265,6 +267,8 @@ pub struct Hit {
     pub title: Option<String>,
     /// The note's normalized tags (old four-field values included).
     pub tags: Vec<String>,
+    /// How many bare query terms matched; ranks before `score`.
+    pub terms: usize,
     /// Weighted points of the bare query terms matched.
     pub score: usize,
     /// Where terms matched, in query order: `tag:x`, `title:x`, `desc:x`,
@@ -273,8 +277,8 @@ pub struct Hit {
     pub matches: Vec<String>,
 }
 
-/// Result of [`search`]: hits (best first, then by path) and the number of
-/// notes looked at.
+/// Result of [`search`]: hits (most bare terms matched first, then highest
+/// score, then by path) and the number of notes looked at.
 #[derive(Debug, Default)]
 pub struct SearchResult {
     pub hits: Vec<Hit>,
@@ -321,20 +325,23 @@ pub fn search(query: &Query, roots: &[PathBuf], vocab: &CompiledVocab) -> Search
                 title: header.title.clone().unwrap_or_default(),
                 description: header.description.unwrap_or_default(),
             };
-            if let Some((score, matches)) = query.score(&note) {
+            if let Some((terms, score, matches)) = query.score(&note) {
                 result.hits.push(Hit {
                     path: path.to_path_buf(),
                     title: header.title,
                     tags: note.tags.into_iter().collect(),
+                    terms,
                     score,
                     matches,
                 });
             }
         }
     }
-    result
-        .hits
-        .sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.path.cmp(&b.path)));
+    result.hits.sort_by(|a, b| {
+        (b.terms, b.score)
+            .cmp(&(a.terms, a.score))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     result
 }
 
@@ -444,6 +451,30 @@ mod tests {
         let r = search(&Query::parse("systemd linux", &v), &[tmp.path().into()], &v);
         assert_eq!(names(&r, &tmp), ["two-terms.md", "one-term.md"]);
         assert_eq!((r.hits[0].score, r.hits[1].score), (8, 5));
+    }
+
+    #[test]
+    fn more_terms_matched_outranks_higher_score() {
+        let tmp = TempDir::new("search-coverage");
+        note(
+            &tmp,
+            "a-two.md",
+            "title: Systemd user service\ndescription: systemd service\ntags: [systemd]",
+        );
+        note(
+            &tmp,
+            "b-three.md",
+            "title: RGB tests\ndescription: a service\ntags: [systemd]",
+        );
+        let v = vocab();
+        let r = search(
+            &Query::parse("systemd service rgb", &v),
+            &[tmp.path().into()],
+            &v,
+        );
+        assert_eq!(names(&r, &tmp), ["b-three.md", "a-two.md"]);
+        assert_eq!((r.hits[0].terms, r.hits[0].score), (3, 7));
+        assert_eq!((r.hits[1].terms, r.hits[1].score), (2, 8));
     }
 
     #[test]

@@ -40,9 +40,10 @@ Query syntax unchanged: `+x` required, `-x` excluded, bare terms rank.
   non-alphanumerics; simple plurals match both ways (`service` /
   `services`, `box` / `boxes`). The raw query word is used (not its
   canonical tag), so `C++` or `user-service` only match through tags.
-- With no `+` term and at least one bare term, a note needs score > 0.
-- Sort: score desc, then path.
-- Output line: `<score>  <path> — <title>  [<matches>]`, matches like
+- With no `+` term and at least one bare term, a note must match one.
+- Sort: bare terms matched desc, then score desc, then path (a note
+  matching more terms beats one matching fewer terms in more fields).
+- Output line: `<matched>/<terms>  <score>  <path> — <title>  [<matches>]`, matches like
   `tag:systemd title:service desc:logout cand:lingering`; then
   `N of M notes matched`.
 

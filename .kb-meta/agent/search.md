@@ -43,11 +43,12 @@ and description words match whole words, ignoring case and simple plurals
 Output, best first:
 
 ```
-10  stage/note.md — Note title  [tag:systemd title:service desc:boot]
+3/3  7  stage/note.md — Note title  [tag:systemd title:service desc:boot]
 7 of 33 notes matched
 ```
 
-The number is the score; the brackets say where each term matched.
+`3/3`: bare words matched of all; `7`: score; the brackets say where each
+term matched. Notes matching more words come first, whatever their score.
 
 Rules:
 

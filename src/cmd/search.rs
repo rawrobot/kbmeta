@@ -11,7 +11,8 @@ use std::path::PathBuf;
 #[derive(Args)]
 pub struct Search {
     /// `+tag` required, `-tag` excluded (tags and candidates only); bare
-    /// words rank results by their best field: tag 4, title word 2,
+    /// words rank results: most words matched first, then points for each
+    /// word's best field: tag 4, title word 2,
     /// candidate 2, description word 1, plus 1 if another field matches too
     /// (with no `+tag`, at least one bare word must match). `word~` also
     /// accepts prefixes (`kube~` finds `kubernetes`) for fewer points.
@@ -47,12 +48,18 @@ impl Search {
             );
         }
         let result = search(&query, &dirs, &compiled);
+        let total = query.optional.len();
         for hit in &result.hits {
             let title = hit.title.as_deref().unwrap_or("(no title)");
+            // `2/3  8`: bare terms matched of all, then points.
+            let rank = if total > 0 {
+                format!("{}/{total}  {}", hit.terms, hit.score)
+            } else {
+                hit.score.to_string()
+            };
             writeln!(
                 out,
-                "{}  {} — {}  [{}]",
-                hit.score,
+                "{rank}  {} — {}  [{}]",
                 hit.path.display(),
                 title,
                 hit.matches.join(" ")
@@ -87,7 +94,7 @@ mod tests {
         let mut out = Vec::new();
         cmd.execute(&vocab, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
-        assert!(out.starts_with("2  "), "{out}");
+        assert!(out.starts_with("1/1  2  "), "{out}");
         assert!(out.contains("n.md — Note  [tag:shell title:note]"), "{out}");
         assert!(out.ends_with("1 of 2 notes matched\n"), "{out}");
     }

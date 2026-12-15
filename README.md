@@ -123,7 +123,9 @@ Every `*.md` file with frontmatter is searched (hidden folders skipped).
 
 Synonyms go through the vocabulary: `sh` finds notes tagged `bash`.
 
-Each word scores its best field, plus 1 if it also matches another field:
+Notes matching more words come first; the score orders notes that match
+the same number. Each word scores its best field, plus 1 if it also
+matches another field:
 
 | field | exact | close (`~`) |
 |---|---|---|
@@ -139,11 +141,11 @@ characters: `kube~` finds the tag `kubernetes`, `compose~` finds
 
 ```
 $ okf-meta search "systemd service boot~" stage
-7  stage/user-services.md — Running user services  [tag:systemd title:service desc~booting]
+3/3  7  stage/user-services.md — Running user services  [tag:systemd title:service desc~booting]
 1 of 33 notes matched
 ```
 
-The number is the score; the brackets show where each term matched
+`3/3` is how many words matched, `7` the score; the brackets show where each term matched
 (`:` exact, `~` close).
 
 ### Vocabulary review
