@@ -8,6 +8,7 @@
 //! long documents, request dumps, staging and archiving.
 
 pub mod archive;
+pub mod codex;
 pub mod digest;
 pub mod dump;
 pub mod llama;
@@ -36,12 +37,33 @@ pub enum Outcome {
     AlreadyStaged(PathBuf),
 }
 
+/// Which LLM backend answers (`run --engine`).
+pub enum Engine {
+    Llama(LlamaServer),
+    Codex(codex::Codex),
+}
+
+impl Engine {
+    /// Ask the backend for metadata; returns the raw JSON answer text.
+    pub fn generate_metadata(
+        &self,
+        system: &str,
+        document: &str,
+        schema: &Value,
+    ) -> Result<String> {
+        match self {
+            Engine::Llama(l) => l.generate_metadata(system, document, schema),
+            Engine::Codex(c) => c.generate_metadata(system, document, schema),
+        }
+    }
+}
+
 pub struct Pipeline {
     /// Tag lookup derived from the vocabulary, built once instead of per file.
     compiled: CompiledVocab,
     base_prompt: String,
     schema: Value,
-    llama: LlamaServer,
+    llama: Engine,
     stage: Stage,
     /// Re-process sources that are already staged.
     force: bool,
@@ -57,7 +79,7 @@ impl Pipeline {
         vocab: VocabFile,
         base_prompt: String,
         schema: Value,
-        llama: LlamaServer,
+        llama: Engine,
         stage: Stage,
         force: bool,
     ) -> Self {
@@ -123,8 +145,8 @@ impl Pipeline {
         // Dump before the call, so the request is on disk even if the call
         // fails. A dump error is only a warning: debug output must never
         // cost the user a processed file.
-        if let Some(dump) = &self.dump {
-            match dump.write(path, &self.llama, &system_prompt, &llm_doc, &self.schema) {
+        if let (Some(dump), Engine::Llama(llama)) = (&self.dump, &self.llama) {
+            match dump.write(path, llama, &system_prompt, &llm_doc, &self.schema) {
                 Ok(p) => println!("[REQ]  {} -> {}", path.display(), p.display()),
                 Err(e) => eprintln!("[WARN] request dump failed for {}: {:#}", path.display(), e),
             }
@@ -242,7 +264,7 @@ mod tests {
             VocabFile::default(),
             "prompt".into(),
             serde_json::json!({}),
-            llama,
+            Engine::Llama(llama),
             stage,
             force,
         )

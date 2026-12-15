@@ -3,11 +3,12 @@
 
 use crate::config::{ConfigFile, defaults, pick};
 use crate::pipeline::archive::Archive;
+use crate::pipeline::codex::Codex;
 use crate::pipeline::digest::Digest;
 use crate::pipeline::dump::RequestDump;
 use crate::pipeline::llama::LlamaServer;
 use crate::pipeline::stage::Stage;
-use crate::pipeline::{self, Outcome, Pipeline};
+use crate::pipeline::{self, Engine, Outcome, Pipeline};
 use crate::vocab::VocabFile;
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -32,6 +33,11 @@ pub struct Run {
     /// [config: paths.schema; default: .kb-meta/pipeline/schema.yaml]
     #[arg(short, long)]
     schema: Option<PathBuf>,
+
+    /// LLM backend: llama (llama-server over HTTP) or codex (`codex exec`,
+    /// its own default model unless --model is given) [config: llm.engine; default: llama]
+    #[arg(long, value_name = "ENGINE")]
+    engine: Option<String>,
 
     /// LLM server base URL [env: LLAMA_ENDPOINT; config: llm.endpoint;
     /// default: http://127.0.0.1:8080]
@@ -94,6 +100,10 @@ pub struct RunSettings {
     pub input: PathBuf,
     pub prompt: PathBuf,
     pub schema: PathBuf,
+    /// `llama` or `codex`.
+    pub engine: String,
+    /// `--model` from the command line only: llm.model belongs to llama.
+    pub codex_model: Option<String>,
     pub endpoint: String,
     pub api_key: Option<String>,
     pub timeout: u64,
@@ -119,7 +129,13 @@ impl Run {
                 .as_deref()
                 .and_then(|var| std::env::var(var).ok())
         });
+        let engine = pick(self.engine, cfg.llm.engine.clone(), defaults::ENGINE.into());
+        if !matches!(engine.as_str(), "llama" | "codex") {
+            bail!("unknown engine \"{engine}\"; known: codex, llama");
+        }
         Ok(RunSettings {
+            engine,
+            codex_model: self.model.clone(),
             input: pick(self.input, cfg.paths.inbox.clone(), cfg.at(defaults::INBOX)),
             prompt: cfg.prompt_path(&pick(
                 self.prompt,
@@ -189,8 +205,14 @@ impl RunSettings {
             .with_context(|| format!("Failed to read {:?}", self.prompt))?;
         let schema = VocabFile::load_llm_schema(&self.schema)?;
         let timeout = self.response_timeout();
-        let llama = LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?
-            .with_no_think(self.no_think);
+        let llama = if self.engine == "codex" {
+            Engine::Codex(Codex::new(self.codex_model))
+        } else {
+            Engine::Llama(
+                LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?
+                    .with_no_think(self.no_think),
+            )
+        };
         let stage = Stage::open(&self.stage_dir, &self.new_terms_queue)?;
         let archive = self
             .archive_dir
@@ -217,11 +239,15 @@ impl RunSettings {
             pipeline = pipeline.with_request_dump(RequestDump::new(&self.dumps_dir));
         }
         let mut stats = BatchStats::default();
+        let started = std::time::Instant::now();
         for file in &files {
+            let t = std::time::Instant::now();
             let result = pipeline.process(file);
             stats.record(file, result, archive.as_ref());
+            println!("       {:.1}s", t.elapsed().as_secs_f64());
         }
         stats.print_summary(files.len());
+        println!("Elapsed: {:.1}s", started.elapsed().as_secs_f64());
         Ok(())
     }
 }
@@ -470,6 +496,32 @@ mod tests {
             parse_run(&["--prompt", "b"]).settings(&cfg).unwrap().prompt,
             PathBuf::from("/kb/b.md")
         );
+    }
+
+    #[test]
+    fn engine_defaults_to_llama_flag_beats_config_unknown_is_error() {
+        let d = ConfigFile::default();
+        assert_eq!(parse_run(&[]).settings(&d).unwrap().engine, "llama");
+        let cfg = ConfigFile::parse(
+            "[llm]\nengine = \"codex\"\nmodel = \"local\"\n",
+            Path::new(""),
+        )
+        .unwrap();
+        let s = parse_run(&[]).settings(&cfg).unwrap();
+        assert_eq!(s.engine, "codex");
+        assert_eq!(s.codex_model, None, "llm.model is llama's, not codex's");
+        let s = parse_run(&["--engine", "llama", "-m", "x"])
+            .settings(&cfg)
+            .unwrap();
+        assert_eq!(
+            (s.engine.as_str(), s.codex_model.as_deref()),
+            ("llama", Some("x"))
+        );
+        let err = parse_run(&["--engine", "gpt"])
+            .settings(&d)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(err, "unknown engine \"gpt\"; known: codex, llama");
     }
 
     #[test]

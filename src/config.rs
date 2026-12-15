@@ -37,6 +37,7 @@ pub const CONFIG_FILE: &str = "config.toml";
 /// subcommand that prints the effective settings.
 pub mod defaults {
     pub const VOCAB: &str = ".kb-meta/vocab/vocab.yaml";
+    pub const ENGINE: &str = "llama";
     pub const ENDPOINT: &str = "http://127.0.0.1:8080";
     pub const MODEL: &str = "local-model";
     pub const TIMEOUT: u64 = 600;
@@ -86,6 +87,8 @@ pub struct ConfigFile {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmSection {
+    /// `llama` or `codex`.
+    pub engine: Option<String>,
     pub endpoint: Option<String>,
     pub model: Option<String>,
     /// Seconds to wait for one answer; 0 = no limit.
@@ -322,6 +325,13 @@ impl ConfigFile {
                 path(&self.vocab),
                 def(defaults::VOCAB),
                 "controlled vocabulary (tags, aliases, rejected terms)",
+            ),
+            one(
+                "llm.engine",
+                None,
+                self.llm.engine.as_ref().map(text),
+                def(defaults::ENGINE),
+                "LLM backend for run: llama (llama-server) or codex (codex exec)",
             ),
             one(
                 "llm.endpoint",
