@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Optional `okf-meta.toml` for all settings, then a `tag-audit` command that turns `new_terms.jsonl` into one budgeted, paste-able request for a powerful LLM.
+**Goal:** Optional `kb-meta.toml` for all settings, then a `tag-audit` command that turns `new_terms.jsonl` into one budgeted, paste-able request for a powerful LLM.
 
 **Architecture:** `src/config.rs` loads the TOML (paths resolved against the file's folder); each command's clap fields become `Option<T>` and resolve `cli/env → file → default` through one `pick` helper. `src/review.rs` reads the queue (`ReviewQueue`), aggregates rows (`CandidateTable`) and renders with stepwise compaction (`ReviewRequest`); `src/cmd/tag_audit.rs` wires it to the CLI.
 
@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Precedence, highest first: CLI flag > env var > config file > built-in default.
-- No config file at `./okf-meta.toml` = all defaults, no error. `--config <path>` missing = error.
+- No config file at `./kb-meta.toml` = all defaults, no error. `--config <path>` missing = error.
 - Unknown TOML keys/sections = error naming the file (`#[serde(deny_unknown_fields)]`).
 - API key never in the file: `[llm] api_key_env` names the env var.
 - `--input`, `--doc`, `--response`, `--force` stay CLI-only.
@@ -27,7 +27,7 @@
 ## Review Focus
 
 1. Budget smaller than rules + vocab + reply format → still writes them, warns, all rows omitted with marker (test in Task 7).
-2. `--config ../kb/okf-meta.toml` from another cwd → `stage = "./stage"` resolves to `../kb/stage` (test in Task 1).
+2. `--config ../kb/kb-meta.toml` from another cwd → `stage = "./stage"` resolves to `../kb/stage` (test in Task 1).
 3. Blank / whitespace-only queue lines → skipped silently, not counted as bad (test in Task 5).
 4. Same technology spelled `Tokio` / `tokio` across docs → one row, most frequent spelling (test in Task 6).
 5. Long non-ASCII description → cut at 120 chars on a char boundary, no panic (test in Task 7).
@@ -43,7 +43,7 @@
 **Interfaces:**
 - Produces:
   ```rust
-  pub const DEFAULT_CONFIG: &str = "okf-meta.toml";
+  pub const DEFAULT_CONFIG: &str = "kb-meta.toml";
   #[derive(Debug, Default, Deserialize)] #[serde(deny_unknown_fields)]
   pub struct ConfigFile { pub vocab: Option<PathBuf>, #[serde(default)] pub llm: LlmSection,
       #[serde(default)] pub paths: PathsSection, #[serde(default)] pub run: RunSection,
@@ -74,7 +74,7 @@
 - [ ] **Step 2:** `cargo test config::` — Expected: compile FAIL (module missing).
 - [ ] **Step 3:** Implement. Path resolution: `if p.is_relative() { base_dir.join(p) }` on every `Option<PathBuf>` field incl. `vocab`. Error context: `format!("Invalid config {:?}", path)`.
 - [ ] **Step 4:** `cargo test config::` — Expected: all PASS.
-- [ ] **Step 5: Commit** `add okf-meta.toml config file loader`.
+- [ ] **Step 5: Commit** `add kb-meta.toml config file loader`.
 
 ### Task 2: Commands resolve settings from config
 
@@ -96,7 +96,7 @@
   `config_values_used_when_no_flags` (cfg with `[llm] endpoint/model/no_think=true`, `[run] max_chars=4000` → settings carry them);
   `flag_beats_config` (`--max-chars 100` + cfg 4000 → 100; `--model m` beats cfg model);
   `defaults_without_config` (settings == old defaults: endpoint `http://127.0.0.1:8080`, timeout 600, max_chars 8000, stage `./stage`).
-  In `main.rs`: extend `every_subcommand_parses` with `["okf-meta","--config","c.toml","run","-i","raw"]`.
+  In `main.rs`: extend `every_subcommand_parses` with `["kb-meta","--config","c.toml","run","-i","raw"]`.
 - [ ] **Step 2:** `cargo test` — Expected: compile FAIL (`settings` missing).
 - [ ] **Step 3:** Implement as in Interfaces; `Run::run` uses only `RunSettings`.
 - [ ] **Step 4:** `cargo test && cargo clippy --all-targets -- -D warnings` — Expected: all PASS, no warnings.
@@ -114,7 +114,7 @@
 - [ ] **Step 1: Failing test** `effective_reports_source`: cfg with `[run] max_chars=4000` → entry `("run.max_chars","4000",File)`; `("llm.model","local-model",Default)`.
 - [ ] **Step 2:** `cargo test effective_reports_source` — Expected: FAIL.
 - [ ] **Step 3:** Implement; add `config` to `every_subcommand_parses`.
-- [ ] **Step 4:** `cargo test` — Expected: PASS. Manual: `target/release/kbmeta-light config` prints all keys.
+- [ ] **Step 4:** `cargo test` — Expected: PASS. Manual: `target/release/kb-meta config` prints all keys.
 - [ ] **Step 5: Commit** `add config subcommand showing effective settings`.
 
 ### Task 4: Queue lines carry title and description
@@ -219,8 +219,8 @@
 - Consumes: Tasks 1, 5–7.
 - Produces: `Command::TagAudit(TagAudit)` (clap name `tag-audit`); args `--queue`, `--max-chars`, `--prompt`, `--output` (all `Option`, resolved via `[paths] queue`, `[tag_audit] max_chars/prompt/output`), `--dump` (bool). Empty table: print `Nothing to review.` and write nothing. Otherwise write output (create parent dir) or print to stdout with `--dump`. Always to stderr: `[TAG-AUDIT] <lines> queue lines, <documents> documents, <rows_total> terms, <chars/1000:.1>k/<budget/1000>k chars, <omitted> omitted, <superseded> superseded line(s)[, <bad> bad line(s)]`; budget `unlimited` when 0; extra `warning:` line when `over_budget`.
 
-- [ ] **Step 1: Failing tests:** `dump_writes_no_file` and `writes_output_file` (temp dir, queue with one line, prompt file; call a `TagAudit::execute(&self, vocab, cfg, out: &mut impl Write)` seam); add `["okf-meta","tag-audit","--dump","--max-chars","5000"]` to `every_subcommand_parses`.
+- [ ] **Step 1: Failing tests:** `dump_writes_no_file` and `writes_output_file` (temp dir, queue with one line, prompt file; call a `TagAudit::execute(&self, vocab, cfg, out: &mut impl Write)` seam); add `["kb-meta","tag-audit","--dump","--max-chars","5000"]` to `every_subcommand_parses`.
 - [ ] **Step 2:** `cargo test` — Expected: FAIL.
 - [ ] **Step 3:** Implement.
-- [ ] **Step 4:** `cargo test && cargo clippy --all-targets -- -D warnings && cargo build --release` — Expected: PASS. Manual: `target/release/kbmeta-light tag-audit --dump | head -60` on the real `stage/new_terms.jsonl` shows rules, vocab, rows, reply format; stats line on stderr.
+- [ ] **Step 4:** `cargo test && cargo clippy --all-targets -- -D warnings && cargo build --release` — Expected: PASS. Manual: `target/release/kb-meta tag-audit --dump | head -60` on the real `stage/new_terms.jsonl` shows rules, vocab, rows, reply format; stats line on stderr.
 - [ ] **Step 5: Commit** `add tag-audit: build a request for vocabulary advice`.

@@ -136,7 +136,7 @@ impl ConfigFile {
     pub fn load(root: &Path) -> Result<Self> {
         if !root.join(META_DIR).is_dir() {
             bail!(
-                "no {META_DIR}/ in {}; run 'okf-meta init' or pass --root",
+                "no {META_DIR}/ in {}; run 'kb-meta init' or pass --root",
                 root.display()
             );
         }
@@ -226,12 +226,12 @@ pub fn pick<T>(cli: Option<T>, file: Option<T>, default: T) -> T {
     cli.or(file).unwrap_or(default)
 }
 
-/// The commented example `config.toml` written by `okf-meta init`: every key
+/// The commented example `config.toml` written by `kb-meta init`: every key
 /// with its built-in default, commented out, under a one-line explanation.
-/// Built from the same key list as `okf-meta config`, so it can't drift.
+/// Built from the same key list as `kb-meta config`, so it can't drift.
 pub fn example_config() -> String {
     let mut out = String::from(
-        "# okf-meta settings for this knowledge base.\n\
+        "# kb-meta settings for this knowledge base.\n\
          # Every key is optional; the values shown are the built-in defaults.\n\
          # Precedence: command-line flag > env var > this file > default.\n\
          # Relative paths are relative to the knowledge-base root (the folder\n\
@@ -260,7 +260,7 @@ pub fn example_config() -> String {
     out
 }
 
-/// Where an effective setting came from, for `okf-meta config`.
+/// Where an effective setting came from, for `kb-meta config`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Env,
@@ -278,7 +278,7 @@ impl Source {
     }
 }
 
-/// One line of `okf-meta config`: key (`section.name`), value as TOML text
+/// One line of `kb-meta config`: key (`section.name`), value as TOML text
 /// (`None` = unset optional key) and its source.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Effective {
@@ -547,7 +547,7 @@ tech = "t.md"
         assert_eq!(
             err,
             format!(
-                "no .kb-meta/ in {}; run 'okf-meta init' or pass --root",
+                "no .kb-meta/ in {}; run 'kb-meta init' or pass --root",
                 dir.path().display()
             )
         );

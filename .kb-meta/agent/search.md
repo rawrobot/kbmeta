@@ -7,19 +7,19 @@ answer the question from them, and never to change any file.
 ## Layout
 
 - Run every command from the knowledge-base root: the folder that holds
-  `.kb-meta/`. Elsewhere, add `--root <kb-root>` to `okf-meta`.
+  `.kb-meta/`. Elsewhere, add `--root <kb-root>` to `kb-meta`.
 - Notes are Markdown files with YAML frontmatter: `type`, `title`,
   `description`, `tags` (controlled vocabulary), `candidates` (terms not
   in the vocabulary yet). The body follows.
 - `.kb-meta/vocab/vocab.yaml` lists every tag (`canonical`) and its
   synonyms (`aliases`). Read it to pick exact tags.
 - Files without frontmatter (e.g. raw notes in `inbox/`) are not indexed
-  by `okf-meta search`; only `rg` (step 3) sees them.
+  by `kb-meta search`; only `rg` (step 3) sees them.
 
 ## Step 1: metadata search
 
 ```
-okf-meta search "<query>" [folders...]     # default folder: .
+kb-meta search "<query>" [folders...]     # default folder: .
 ```
 
 Query terms, separated by spaces:
@@ -57,10 +57,10 @@ Rules:
 - Write tags bare: `+systemd`, never `+tag:systemd` or `tag:systemd`.
 
 ```
-okf-meta search "systemd service logout"          # right
-okf-meta search "+systemd service -windows"       # right
-okf-meta search "systemd" +systemd                # wrong: +systemd is a folder
-okf-meta search "service +tag:systemd"            # wrong: no tag: prefix
+kb-meta search "systemd service logout"          # right
+kb-meta search "+systemd service -windows"       # right
+kb-meta search "systemd" +systemd                # wrong: +systemd is a folder
+kb-meta search "service +tag:systemd"            # wrong: no tag: prefix
 ```
 
 How to query:
@@ -74,7 +74,7 @@ How to query:
    check those by reading the note's frontmatter before reporting them.
 
 Stop here: do not search note bodies on your own, even if the results look
-thin. Report what `okf-meta search` found.
+thin. Report what `kb-meta search` found.
 
 ## Step 2: report
 

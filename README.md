@@ -1,4 +1,4 @@
-# kbmeta-light (`okf-meta`)
+# kb-meta
 
 A small CLI that adds YAML frontmatter to Markdown notes with a local LLM,
 keeps the tags inside a controlled vocabulary, and searches notes by that
@@ -14,10 +14,8 @@ inbox/*.md ──run──▶ stage/*.md (frontmatter) ──search──▶ ran
 
 ```
 cargo build --release
-cp target/release/kbmeta-light ~/.local/bin/okf-meta
+cp target/release/kb-meta ~/.local/bin/
 ```
-
-The examples call it `okf-meta`.
 
 ## Knowledge-base layout
 
@@ -26,7 +24,7 @@ Run commands from the knowledge-base root (the folder that holds
 
 ```
 .kb-meta/
-  config.toml              settings (see `okf-meta config`)
+  config.toml              settings (see `kb-meta config`)
   pipeline/prompt.md       prompt sent with each note
   pipeline/schema.yaml     JSON schema of the LLM answer
   vocab/vocab.yaml         controlled tags and their aliases
@@ -37,7 +35,7 @@ inbox/                     raw notes to process
 stage/                     processed notes with frontmatter
 ```
 
-`okf-meta init` creates `.kb-meta/config.toml` and `inbox/`. Prompts,
+`kb-meta init` creates `.kb-meta/config.toml` and `inbox/`. Prompts,
 schema and vocabulary are not created: copy them from this repository's
 `.kb-meta/`, which is a working example.
 
@@ -86,15 +84,15 @@ tags:
 | `tag-audit` | build a request asking a strong LLM to review the candidates |
 | `vocab-apply` | apply that LLM's reply to `vocab.yaml` |
 
-`okf-meta <command> --help` lists every flag. Most flags have a
+`kb-meta <command> --help` lists every flag. Most flags have a
 `config.toml` key and a default, shown in the help.
 
 ### run
 
 ```
-okf-meta run                         # all of inbox/
-okf-meta run -i inbox/note.md --force
-okf-meta run --engine codex          # `codex exec` instead of llama-server
+kb-meta run                         # all of inbox/
+kb-meta run -i inbox/note.md --force
+kb-meta run --engine codex          # `codex exec` instead of llama-server
 ```
 
 The default engine is `llama`: an OpenAI-compatible server
@@ -108,7 +106,7 @@ the inbox.
 ### search
 
 ```
-okf-meta search "<query>" [folders...]    # default folder: .
+kb-meta search "<query>" [folders...]    # default folder: .
 ```
 
 The whole query is one quoted argument; anything after it is a folder.
@@ -140,7 +138,7 @@ characters: `kube~` finds the tag `kubernetes`, `compose~` finds
 `docker-compose`, `boot~` finds "booting" in a title.
 
 ```
-$ okf-meta search "systemd service boot~" stage
+$ kb-meta search "systemd service boot~" stage
 3/3  7  stage/user-services.md — Running user services  [tag:systemd title:service desc~booting]
 1 of 33 notes matched
 ```
@@ -153,10 +151,10 @@ $ okf-meta search "systemd service boot~" stage
 Candidates pile up in `vocab/new_terms.jsonl`. To turn them into tags:
 
 ```
-okf-meta tag-audit                 # writes .kb-meta/vocab/tag_audit_request.md
+kb-meta tag-audit                 # writes .kb-meta/vocab/tag_audit_request.md
 # paste the request into a strong LLM, save its reply as reply.yaml
-okf-meta vocab-apply reply.yaml --dry-run
-okf-meta vocab-apply reply.yaml
+kb-meta vocab-apply reply.yaml --dry-run
+kb-meta vocab-apply reply.yaml
 ```
 
 The reply is one command per line:
@@ -175,7 +173,7 @@ than the header are lost.
 ## Agents
 
 `.kb-meta/agent/search.md` tells an LLM agent (Codex, Claude Code, pi) how
-to find notes: `okf-meta search` only, then report; `rg` over note bodies
+to find notes: `kb-meta search` only, then report; `rg` over note bodies
 only when the user asks for more. Attach it to the agent's instructions.
 For pi with a local model, see
 [docs/tools/set-pi.md](docs/tools/set-pi.md).

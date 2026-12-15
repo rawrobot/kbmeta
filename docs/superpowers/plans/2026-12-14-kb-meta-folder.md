@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Move every durable file of a knowledge base into `<root>/.kb-meta/`, select the KB with `--root`, default the input to `inbox/`, back up the vocabulary with timestamps, and add `okf-meta init`.
+**Goal:** Move every durable file of a knowledge base into `<root>/.kb-meta/`, select the KB with `--root`, default the input to `inbox/`, back up the vocabulary with timestamps, and add `kb-meta init`.
 
 **Architecture:** `ConfigFile` learns the KB root: it loads `<root>/.kb-meta/config.toml`, resolves relative config paths against the root, and offers `cfg.at(default)` so built-in defaults are root-relative too. `main` resolves the root (`--root` > `KB_META_ROOT` > `.`), refuses to run without `.kb-meta/` (except `init`), and every command keeps its `pick(cli, file, default)` shape with `cfg.at(...)` as the default.
 
@@ -12,9 +12,9 @@
 
 ## Global Constraints
 
-- Folder name `.kb-meta`; config file `.kb-meta/config.toml`; binary name stays `okf-meta`.
+- Folder name `.kb-meta`; config file `.kb-meta/config.toml`; binary name stays `kb-meta`.
 - Root: `--root <dir>` (global flag) > env `KB_META_ROOT` > current directory. `--config` is removed.
-- Missing `.kb-meta/`: every command except `init` fails with exactly `no .kb-meta/ in <root>; run 'okf-meta init' or pass --root` (`<root>` = root as displayed by `Path::display`).
+- Missing `.kb-meta/`: every command except `init` fails with exactly `no .kb-meta/ in <root>; run 'kb-meta init' or pass --root` (`<root>` = root as displayed by `Path::display`).
 - Relative paths in the config file resolve against the root; relative paths on the command line stay relative to the current directory; built-in defaults are root-relative.
 - Precedence unchanged: CLI flag > env var > config file > built-in default.
 - Defaults (root-relative): `vocab` `.kb-meta/vocab/vocab.yaml`; `paths.inbox` `inbox`; `paths.stage` `stage`; `paths.archive` unset; `paths.schema` `.kb-meta/pipeline/schema.yaml`; `paths.prompt` `.kb-meta/pipeline/prompt.md`; `paths.queue` `.kb-meta/vocab/new_terms.jsonl`; `paths.dumps` `.kb-meta/pipeline/dumps`; `paths.backups` `.kb-meta/vocab/backups`; `tag_audit.prompt` `.kb-meta/vocab/tag_audit_prompt.md`; `tag_audit.output` `.kb-meta/vocab/tag_audit_request.md`.
@@ -60,7 +60,7 @@ fn missing_meta_dir_is_error() {
     let dir = TempDir::new("cfg-nometa");
     let err = ConfigFile::load(dir.path()).unwrap_err().to_string();
     assert_eq!(err, format!(
-        "no .kb-meta/ in {}; run 'okf-meta init' or pass --root",
+        "no .kb-meta/ in {}; run 'kb-meta init' or pass --root",
         dir.path().display()
     ));
 }
@@ -90,20 +90,20 @@ Extend `FULL` and `full_file_sets_every_key` with `inbox = "in"`, `dumps = "d"`,
 
 - [ ] **Step 2: Write the failing tests in `src/main.rs` and `src/cmd/config.rs`**
 
-In `src/main.rs`: change `every_subcommand_parses` — replace `["okf-meta", "--config", "c.toml", "run", "-i", "raw"]` with `["okf-meta", "--root", "/kb", "run", "-i", "inbox"]`, and `"raw"` elsewhere with `"inbox"`. Add:
+In `src/main.rs`: change `every_subcommand_parses` — replace `["kb-meta", "--config", "c.toml", "run", "-i", "raw"]` with `["kb-meta", "--root", "/kb", "run", "-i", "inbox"]`, and `"raw"` elsewhere with `"inbox"`. Add:
 
 ```rust
 #[test]
 fn root_defaults_to_current_dir_and_flag_works_after_subcommand() {
-    let cli = Cli::try_parse_from(["okf-meta", "config"]).unwrap();
+    let cli = Cli::try_parse_from(["kb-meta", "config"]).unwrap();
     assert_eq!(cli.root, PathBuf::from("."));  // assumes KB_META_ROOT unset in test env
-    let cli = Cli::try_parse_from(["okf-meta", "config", "--root", "/kb"]).unwrap();
+    let cli = Cli::try_parse_from(["kb-meta", "config", "--root", "/kb"]).unwrap();
     assert_eq!(cli.root, PathBuf::from("/kb"));
 }
 
 #[test]
 fn config_flag_is_gone() {
-    assert!(Cli::try_parse_from(["okf-meta", "--config", "c.toml", "config"]).is_err());
+    assert!(Cli::try_parse_from(["kb-meta", "--config", "c.toml", "config"]).is_err());
 }
 ```
 
@@ -293,7 +293,7 @@ git commit -m "vocab-apply: timestamped backups in .kb-meta/vocab/backups"
 
 ---
 
-### Task 4: `okf-meta init` with the commented example config
+### Task 4: `kb-meta init` with the commented example config
 
 **Files:**
 - Create: `src/cmd/init.rs`
@@ -365,7 +365,7 @@ fn never_overwrites() {
 }
 ```
 
-In `src/main.rs` `every_subcommand_parses` add `&["okf-meta", "init"]` and `&["okf-meta", "--root", "/kb", "init"]`.
+In `src/main.rs` `every_subcommand_parses` add `&["kb-meta", "init"]` and `&["kb-meta", "--root", "/kb", "init"]`.
 
 - [ ] **Step 2: Run tests to verify they fail**
 
@@ -395,7 +395,7 @@ git commit -m "init: create .kb-meta/ with commented example config and inbox/"
 ### Task 5: Move this repo's knowledge base into the new layout
 
 **Files:**
-- Move (git): `okf-meta.toml` → `.kb-meta/config.toml`; `prompt.md`, `schema.yaml` → `.kb-meta/pipeline/`; `vocab.yaml`, `tag_audit_prompt.md` → `.kb-meta/vocab/`
+- Move (git): `kb-meta.toml` → `.kb-meta/config.toml`; `prompt.md`, `schema.yaml` → `.kb-meta/pipeline/`; `vocab.yaml`, `tag_audit_prompt.md` → `.kb-meta/vocab/`
 - Move (untracked, plain `mv`): `raw/` → `inbox/`; `stage/new_terms.jsonl` → `.kb-meta/vocab/new_terms.jsonl`; `stage/tag_audit_request.md` → `.kb-meta/vocab/` if present
 - Delete: `vocab.yaml.bak`
 - Modify: `.gitignore`
@@ -409,7 +409,7 @@ git commit -m "init: create .kb-meta/ with commented example config and inbox/"
 
 ```bash
 mkdir -p .kb-meta/pipeline .kb-meta/vocab
-git mv okf-meta.toml .kb-meta/config.toml
+git mv kb-meta.toml .kb-meta/config.toml
 git mv prompt.md schema.yaml .kb-meta/pipeline/
 git mv vocab.yaml tag_audit_prompt.md .kb-meta/vocab/
 mv raw inbox
@@ -437,7 +437,7 @@ Check `.kb-meta/config.toml`: it has no path keys today; if any relative paths w
 - [ ] **Step 4: Verify**
 
 Run: `cargo test && cargo run -q -- config && cargo run -q -- prepare > /dev/null && cargo run -q -- --root /tmp config`
-Expected: tests pass; `config` prints `# root: .` and `# config: ./.kb-meta/config.toml` with `model = "default"  # file`; `prepare` exits 0; the last command fails with `no .kb-meta/ in /tmp; run 'okf-meta init' or pass --root`.
+Expected: tests pass; `config` prints `# root: .` and `# config: ./.kb-meta/config.toml` with `model = "default"  # file`; `prepare` exits 0; the last command fails with `no .kb-meta/ in /tmp; run 'kb-meta init' or pass --root`.
 
 - [ ] **Step 5: Update older docs that would mislead**
 

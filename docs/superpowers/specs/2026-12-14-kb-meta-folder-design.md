@@ -6,7 +6,7 @@ Durable state is scattered across files that are either disposable or just
 clutter:
 
 - Config, prompts, schema and vocabulary sit loose in the current directory
-  (`okf-meta.toml`, `prompt.md`, `tag_audit_prompt.md`, `schema.yaml`,
+  (`kb-meta.toml`, `prompt.md`, `tag_audit_prompt.md`, `schema.yaml`,
   `vocab.yaml`, `vocab.yaml.bak`), mixed with whatever else lives there
   (in this repo: the Rust sources).
 - `stage/` holds staged notes, which are output meant to be reviewed and then
@@ -16,7 +16,7 @@ clutter:
 
 The user thinks in terms of a **knowledge base** (KB); OKF is the format the
 KB is stored in. So the folder carries the KB name (`.kb-meta`), and the binary
-keeps its name (`okf-meta`).
+keeps its name (`kb-meta`).
 
 ## Goals
 
@@ -89,7 +89,7 @@ keeps its name (`okf-meta`).
 - The config file is always `<root>/.kb-meta/config.toml`. `--config` is
   removed.
 - If `<root>/.kb-meta/` does not exist, every command except `init` fails
-  with: `no .kb-meta/ in <root>; run 'okf-meta init' or pass --root`.
+  with: `no .kb-meta/ in <root>; run 'kb-meta init' or pass --root`.
 - `config.toml` inside an existing `.kb-meta/` is optional (missing = all
   defaults).
 
@@ -131,7 +131,7 @@ writes it, the current file is copied to
 dumps; on a name clash in the same second, add a suffix like the dumps do).
 The folder is created on demand. This replaces `vocab.yaml.bak`. No pruning.
 
-### `okf-meta init`
+### `kb-meta init`
 
 There is only one KB to test against for now, so **no default prompts,
 schema or vocabulary are shipped** (no `defaults/` folder, nothing embedded
@@ -141,14 +141,14 @@ with `include_str!`). They may come later, when a second KB needs them.
   `<root>/inbox/`.
 - `config.toml` is the "good example": every key present, commented out,
   with its default value and a one-line explanation, grouped by section. It
-  is generated from the same key/default list `okf-meta config` uses, so it
+  is generated from the same key/default list `kb-meta config` uses, so it
   cannot drift from the code.
 - Never overwrites: an existing file is skipped and reported.
 - After `init`, the user copies in `prompt.md`, `schema.yaml`, `vocab.yaml`
   and `tag_audit_prompt.md` from an existing KB. A missing file gives the
   usual "Failed to read <path>" error naming the expected path.
 
-### `okf-meta config`
+### `kb-meta config`
 
 Also prints the root and whether `.kb-meta/config.toml` was found (replaces
 the current `# config: <path>` line).
@@ -157,7 +157,7 @@ the current `# config: <path>` line).
 
 - The repo's working KB moves into the new layout (`git mv`): `prompt.md`,
   `schema.yaml` into `.kb-meta/pipeline/`; `vocab.yaml`,
-  `tag_audit_prompt.md` into `.kb-meta/vocab/`; `okf-meta.toml` becomes `.kb-meta/config.toml`,
+  `tag_audit_prompt.md` into `.kb-meta/vocab/`; `kb-meta.toml` becomes `.kb-meta/config.toml`,
   `raw/` becomes `inbox/`, `stage/new_terms.jsonl` moves to
   `.kb-meta/vocab/new_terms.jsonl`. `vocab.yaml.bak` is deleted.
   `raw/sqlite_wal_test.md` was already dropped.

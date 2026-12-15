@@ -97,7 +97,7 @@ fn unknown_prompt_alias_is_error() {
 
 `config.rs` `renders_sections_and_sources`: assert text contains `"\n[prompts]\ndefault = \"/kb/.kb-meta/pipeline/prompt.md\"  # default\n"`; a second render with `[prompts]\nt = \"t.md\"` contains `t = "/kb/t.md"  # file`.
 
-`main.rs` `every_subcommand_parses`: add `&["okf-meta", "run", "--prompt", "tech"]`.
+`main.rs` `every_subcommand_parses`: add `&["kb-meta", "run", "--prompt", "tech"]`.
 
 - [ ] **Step 3: Run tests to verify they fail**
 

@@ -109,7 +109,7 @@ impl Codex {
 fn scratch_dir() -> Result<PathBuf> {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "okf-meta-codex-{}-{}",
+        "kb-meta-codex-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));

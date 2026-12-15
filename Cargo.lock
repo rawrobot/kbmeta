@@ -604,7 +604,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "kbmeta-light"
+name = "kb-meta"
 version = "0.1.0"
 dependencies = [
  "anyhow",

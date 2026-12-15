@@ -31,7 +31,7 @@ Branch `tags-only`; `master` keeps the four-field version.
   or `new_terms`) are read and flattened.
 - **tag-audit:** one candidate list, no `+field`; vocab line shows kind;
   reply commands have no `field`; `add` takes optional `kind`.
-- **search:** `okf-meta search "<query>" [DIR]...` (default `.`): walks
+- **search:** `kb-meta search "<query>" [DIR]...` (default `.`): walks
   folders, reads note tags (old notes: `topics`/`technologies`/`languages`
   merged in), resolves query terms through the vocab. `+x` required, `-x`
   excluded, bare terms optional and rank results; with no `+` term, at

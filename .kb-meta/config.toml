@@ -1,4 +1,4 @@
-# Local settings for kbmeta-light (okf-meta).
+# Local settings for kb-meta.
 [llm]
 endpoint = "http://127.0.0.1:1234"
 model = "default"

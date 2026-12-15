@@ -1,4 +1,4 @@
-# Config file (`okf-meta.toml`) — design
+# Config file (`kb-meta.toml`) — design
 
 > Superseded in part by 2026-12-14-kb-meta-folder-design.md (file location, --config, path resolution).
 
@@ -34,7 +34,7 @@ reproducible from one file kept next to the KB.
 
 ## File
 
-Looked up as `./okf-meta.toml`; `--config <path>` (global flag) picks another.
+Looked up as `./kb-meta.toml`; `--config <path>` (global flag) picks another.
 Missing default file = fine (all defaults). Missing `--config` file = error.
 
 ```toml
@@ -86,12 +86,12 @@ Per-invocation flags stay CLI-only: `--input`, `--doc`, `--response`,
 ## Calls I made (check these)
 
 - **Relative paths in the file resolve against the file's own folder**, not
-  the current directory, so `okf-meta --config ~/kb/okf-meta.toml run ...`
+  the current directory, so `kb-meta --config ~/kb/kb-meta.toml run ...`
   works from anywhere. CLI paths stay relative to the current directory.
-- `okf-meta config` subcommand prints the effective settings (as TOML, with a
+- `kb-meta config` subcommand prints the effective settings (as TOML, with a
   comment per key saying where the value came from: flag / env / file /
   default). Cheap, and it answers "why did it use that endpoint?".
-- File name `okf-meta.toml` matches the clap command name.
+- File name `kb-meta.toml` matches the clap command name.
 - New dependency: `toml`.
 
 ## Left to the builder

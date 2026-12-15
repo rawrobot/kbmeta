@@ -1,4 +1,4 @@
-//! `search`: find notes by metadata, e.g. `okf-meta search "+shell linux -windows" ~/kb`.
+//! `search`: find notes by metadata, e.g. `kb-meta search "+shell linux -windows" ~/kb`.
 
 use crate::config::ConfigFile;
 use crate::search::{Query, search};

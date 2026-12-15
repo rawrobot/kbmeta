@@ -38,7 +38,7 @@ technical notes, one for articles). Today there is a single prompt file
   `prompt "artcle" not in [prompts]; known: article, tech`.
   A known alias whose file is missing: the usual `Failed to read <path>`.
 - `paths.prompt` and the old path-valued `--prompt` are removed.
-- `okf-meta config` prints the `[prompts]` section (file or built-in) and
+- `kb-meta config` prints the `[prompts]` section (file or built-in) and
   `run.prompt`. The example config from `init` shows a commented
   `[prompts]` example.
 - One schema for all prompts (`paths.schema`, unchanged). The tag-audit

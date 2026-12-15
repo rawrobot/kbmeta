@@ -15,7 +15,7 @@ impl TempDir {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = std::env::temp_dir().join(format!(
-            "kbmeta-light-test-{}-{}-{}",
+            "kb-meta-test-{}-{}-{}",
             tag,
             std::process::id(),
             n

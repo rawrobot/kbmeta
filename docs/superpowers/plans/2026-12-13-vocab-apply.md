@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** `okf-meta vocab-apply <reply|-> [--dry-run]` validates a tag-audit reply and rewrites `vocab.yaml` (adds, aliases, a new `rejected:` list) all-or-nothing.
+**Goal:** `kb-meta vocab-apply <reply|-> [--dry-run]` validates a tag-audit reply and rewrites `vocab.yaml` (adds, aliases, a new `rejected:` list) all-or-nothing.
 
 **Architecture:** `vocab.rs` gains `note`, `Rejected`, a rejected set in `CompiledVocab` and a deterministic `render()`. New module `src/vocab_apply/` parses reply lines into `Advice` and builds a validated `ApplyPlan`. `src/cmd/vocab_apply.rs` wires CLI, dry-run diff, backup and atomic write.
 
@@ -147,9 +147,9 @@ Rules (from spec, exact): errors — canonical whose `tag_slug` ≠ given text o
   - `invalid_reply_writes_nothing`: reply with one good and one bad line → `Err`, file unchanged, error text has `line 2`.
   - `reads_stdin_dash`: reply `-`, input `{action: skip, term: x}` → ok, summary `0 added ... 1 skipped`.
   - `line_diff_marks_changes`: `line_diff("a\nb\n","a\nc\n")` contains `-b` and `+c`, not `-a`.
-  - In `main.rs` `every_subcommand_parses`: add `&["okf-meta","vocab-apply","reply.yaml","--dry-run"]`.
+  - In `main.rs` `every_subcommand_parses`: add `&["kb-meta","vocab-apply","reply.yaml","--dry-run"]`.
 - [ ] **Step 2: Run** `rtk cargo test cmd::vocab_apply` — Expected: FAIL.
 - [ ] **Step 3: Implement.** Order: read reply → `parse_reply` (errors → `bail!` with all lines joined) → `ApplyPlan::build` (same) → print each `Change` → new = `plan.apply(vocab)`; text = `new.render()`; self-check `serde_yaml::from_str::<VocabFile>(&text)`; dry-run: print `line_diff(old_text, text)` + summary, return; else copy old to `<vocab>.bak`, `new.save(path)`, print summary. Note: rendered vocab is from `VocabFile` loaded in main — the loaded model, not raw text, so old text for diff/backup is re-read from `vocab_path`.
 - [ ] **Step 4: Run** `rtk cargo test && rtk cargo clippy --all-targets -- -D warnings` — Expected: pass, clean.
-- [ ] **Step 5: Real check.** Save the last Luna reply (16 lines, from conversation) to `stage/luna_reply_3.yaml`; run `rtk ./target/release/kbmeta-light vocab-apply stage/luna_reply_3.yaml --dry-run` after `rtk cargo build --release`. Expected: `[VOCAB-APPLY] 12 added, 0 aliases, 4 rejected, 0 skipped, 0 ignored`. Then run an empty reply (`printf '' | ... vocab-apply -`) to re-render `vocab.yaml` into canonical layout; inspect `git diff vocab.yaml` (only layout/header change).
+- [ ] **Step 5: Real check.** Save the last Luna reply (16 lines, from conversation) to `stage/luna_reply_3.yaml`; run `rtk ./target/release/kb-meta vocab-apply stage/luna_reply_3.yaml --dry-run` after `rtk cargo build --release`. Expected: `[VOCAB-APPLY] 12 added, 0 aliases, 4 rejected, 0 skipped, 0 ignored`. Then run an empty reply (`printf '' | ... vocab-apply -`) to re-render `vocab.yaml` into canonical layout; inspect `git diff vocab.yaml` (only layout/header change).
 - [ ] **Step 6: Commit** `vocab-apply command` (include re-rendered `vocab.yaml`; NOT the Luna-applied vocab — that is the user's call).

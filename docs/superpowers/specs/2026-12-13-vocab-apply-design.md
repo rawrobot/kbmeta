@@ -36,7 +36,7 @@ Anti-goals:
 ## Command
 
 ```
-okf-meta vocab-apply <reply-file> [--dry-run]
+kb-meta vocab-apply <reply-file> [--dry-run]
 ```
 
 - `<reply-file>`: path, or `-` for stdin.

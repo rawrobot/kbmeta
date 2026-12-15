@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use vocab::VocabFile;
 
 #[derive(Parser)]
-#[command(name = "okf-meta", version, about = "OKF & Tolaria metadata CLI")]
+#[command(name = "kb-meta", version, about = "Knowledge-base metadata CLI")]
 struct Cli {
     /// Path to human-readable controlled vocabulary YAML
     /// [config: vocab; default: .kb-meta/vocab/vocab.yaml]
@@ -60,10 +60,10 @@ mod tests {
     #[test]
     fn every_subcommand_parses() {
         for args in [
-            &["okf-meta", "prepare", "-s", "schema.yaml"][..],
-            &["okf-meta", "vocab-apply", "reply.yaml", "--dry-run"],
+            &["kb-meta", "prepare", "-s", "schema.yaml"][..],
+            &["kb-meta", "vocab-apply", "reply.yaml", "--dry-run"],
             &[
-                "okf-meta",
+                "kb-meta",
                 "ingest",
                 "-d",
                 "a.md",
@@ -72,7 +72,7 @@ mod tests {
                 "--force",
             ],
             &[
-                "okf-meta",
+                "kb-meta",
                 "run",
                 "-i",
                 "inbox",
@@ -84,14 +84,14 @@ mod tests {
                 "--max-chars",
                 "4000",
             ],
-            &["okf-meta", "-v", "v.yaml", "config"],
-            &["okf-meta", "--root", "/kb", "run", "-i", "inbox"],
-            &["okf-meta", "config"],
-            &["okf-meta", "run", "--prompt", "tech"],
-            &["okf-meta", "init"],
-            &["okf-meta", "--root", "/kb", "init"],
-            &["okf-meta", "search", "+shell linux -windows", "kb", "stage"],
-            &["okf-meta", "tag-audit", "--dump", "--max-chars", "5000"],
+            &["kb-meta", "-v", "v.yaml", "config"],
+            &["kb-meta", "--root", "/kb", "run", "-i", "inbox"],
+            &["kb-meta", "config"],
+            &["kb-meta", "run", "--prompt", "tech"],
+            &["kb-meta", "init"],
+            &["kb-meta", "--root", "/kb", "init"],
+            &["kb-meta", "search", "+shell linux -windows", "kb", "stage"],
+            &["kb-meta", "tag-audit", "--dump", "--max-chars", "5000"],
         ] {
             if let Err(e) = Cli::try_parse_from(args) {
                 panic!("{args:?} failed to parse: {e}");
@@ -102,21 +102,21 @@ mod tests {
     #[test]
     fn root_defaults_to_current_dir_and_flag_works_after_subcommand() {
         if std::env::var_os("KB_META_ROOT").is_none() {
-            let cli = Cli::try_parse_from(["okf-meta", "config"]).unwrap();
+            let cli = Cli::try_parse_from(["kb-meta", "config"]).unwrap();
             assert_eq!(cli.root, PathBuf::from("."));
         }
-        let cli = Cli::try_parse_from(["okf-meta", "config", "--root", "/kb"]).unwrap();
+        let cli = Cli::try_parse_from(["kb-meta", "config", "--root", "/kb"]).unwrap();
         assert_eq!(cli.root, PathBuf::from("/kb"));
     }
 
     #[test]
     fn config_flag_is_gone() {
-        assert!(Cli::try_parse_from(["okf-meta", "--config", "c.toml", "config"]).is_err());
+        assert!(Cli::try_parse_from(["kb-meta", "--config", "c.toml", "config"]).is_err());
     }
 
     #[test]
     fn global_vocab_flag_works_after_subcommand() {
-        let cli = Cli::try_parse_from(["okf-meta", "config", "-v", "custom.yaml"]).unwrap();
+        let cli = Cli::try_parse_from(["kb-meta", "config", "-v", "custom.yaml"]).unwrap();
         assert_eq!(cli.vocab, Some(PathBuf::from("custom.yaml")));
     }
 }

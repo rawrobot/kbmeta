@@ -37,7 +37,7 @@ Put this in `<agent-dir>/models.json` (default agent dir: `~/.pi/agent`):
 
 ## Finding notes
 
-From the knowledge-base root, with `okf-meta` on `PATH`
+From the knowledge-base root, with `kb-meta` on `PATH`
 (`cargo install --path .`):
 
 ```

@@ -282,7 +282,7 @@ Write these as real tests, using the existing test helpers in `stage.rs`
   - Add one line: "Describe what the document is about. Terms outside the vocabulary are welcome."
 - [ ] **Step 4: Run `cargo fmt && cargo clippy --all-targets && cargo test`. Expected: green.**
 - [ ] **Step 5: Real run.** `cargo build --release`, then run on the actor article and on `raw/sqlite_wal_test.md`. Output goes to the scratchpad; do not use `./stage`:
-  `./target/release/kbmeta-light run --input <dir> --stage-dir <scratch>/stage3 --new-terms-queue <scratch>/stage3/new_terms.jsonl --endpoint http://127.0.0.1:1234 --model default --no-think --timeout 0`
+  `./target/release/kb-meta run --input <dir> --stage-dir <scratch>/stage3 --new-terms-queue <scratch>/stage3/new_terms.jsonl --endpoint http://127.0.0.1:1234 --model default --no-think --timeout 0`
   Expected:
   - The actor note has no `sql`, `bash`, `version-control` or `embedded-databases`.
   - Its `candidates:` lists terms like actor-model, Tokio, erlang.
