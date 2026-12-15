@@ -175,8 +175,9 @@ than the header are lost.
 ## Agents
 
 `.kb-meta/agent/search.md` tells an LLM agent (Codex, Claude Code, pi) how
-to find notes: metadata search first, then `rg` over note bodies. Attach it
-to the agent's instructions. For pi with a local model, see
+to find notes: `okf-meta search` only, then report; `rg` over note bodies
+only when the user asks for more. Attach it to the agent's instructions.
+For pi with a local model, see
 [docs/tools/set-pi.md](docs/tools/set-pi.md).
 
 ## Development

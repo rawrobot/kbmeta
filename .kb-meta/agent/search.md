@@ -14,7 +14,7 @@ answer the question from them, and never to change any file.
 - `.kb-meta/vocab/vocab.yaml` lists every tag (`canonical`) and its
   synonyms (`aliases`). Read it to pick exact tags.
 - Files without frontmatter (e.g. raw notes in `inbox/`) are not indexed
-  by `okf-meta search`; only `rg` sees them.
+  by `okf-meta search`; only `rg` (step 3) sees them.
 
 ## Step 1: metadata search
 
@@ -70,13 +70,28 @@ How to query:
    spelling. Use `+tag` only when the request clearly demands that topic.
 3. Too many hits: add a `+tag` or `-tag`. No hits: drop words, try
    synonyms, singular forms, or close matches on stems (`config~`).
-4. Score 1-2 with only `desc:`, `cand:` or close (`~`) matches is weak; check those by
-   reading the note's frontmatter before reporting them.
+4. Score 1-2 with only `desc:`, `cand:` or close (`~`) matches is weak;
+   check those by reading the note's frontmatter before reporting them.
 
-## Step 2: body search with rg
+Stop here: do not search note bodies on your own, even if the results look
+thin. Report what `okf-meta search` found.
 
-When metadata finds nothing useful, or the request names an exact phrase,
-command, error message or config key, search the note bodies:
+## Step 2: report
+
+List at most 10 notes, best first, one line each:
+
+```
+<path> — <title>: <why it matches, in a few words>
+```
+
+Say which queries you ran. If nothing fits, say so and list the closest
+notes; do not invent paths. End with one line offering a full-text search
+of the note bodies. Do not edit, move or create files.
+
+## Step 3: body search with rg (only when the user asks)
+
+Only when the user is not happy with the report and asks for more (e.g.
+"search the text", "not these", "look deeper"), search the note bodies:
 
 ```
 rg -i -l "<regex>" --glob '*.md' --glob '!.kb-meta/**' .
@@ -89,17 +104,6 @@ Rules:
   holds tool files, not notes.
 - Never pass `-r` to `rg`: it means "replace", not "recursive". `rg`
   already searches folders recursively.
+- Prefer `-w` for short words.
 
-Prefer `-w` for short words. Combine with step 1: run `rg` on the files
-step 1 returned to confirm a guess.
-
-## Report
-
-List at most 10 notes, best first, one line each:
-
-```
-<path> — <title>: <why it matches, in a few words>
-```
-
-Say which queries you ran. If nothing fits, say so and list the closest
-notes; do not invent paths. Do not edit, move or create files.
+Report the new hits the same way as in step 2.
