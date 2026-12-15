@@ -37,6 +37,13 @@ impl Search {
         } else {
             self.dirs
         };
+        if let Some(missing) = dirs.iter().find(|d| !d.is_dir()) {
+            bail!(
+                "Folder not found: {} (the whole query, +tag and -tag included, \
+                 goes in one quoted argument)",
+                missing.display()
+            );
+        }
         let result = search(&query, &dirs, &compiled);
         for hit in &result.hits {
             let title = hit.title.as_deref().unwrap_or("(no title)");
@@ -81,6 +88,21 @@ mod tests {
         assert!(out.starts_with("2  "), "{out}");
         assert!(out.contains("n.md — Note  [tag:shell title:note]"), "{out}");
         assert!(out.ends_with("1 of 2 notes matched\n"), "{out}");
+    }
+
+    #[test]
+    fn missing_folder_is_an_error_naming_it() {
+        let tmp = TempDir::new("search-missing");
+        let cmd = Search {
+            query: "systemd".into(),
+            dirs: vec![tmp.path().into(), "+tag:systemd".into()],
+        };
+        let err = cmd
+            .execute(&VocabFile::default(), &mut Vec::new())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("+tag:systemd"), "{err}");
+        assert!(err.contains("one quoted argument"), "{err}");
     }
 
     #[test]

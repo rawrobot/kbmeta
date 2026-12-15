@@ -45,6 +45,19 @@ Output, best first:
 
 The number is the score; the brackets say where each term matched.
 
+Rules:
+
+- The whole query is ONE quoted argument, `+` and `-` terms included.
+  Anything after it is a folder.
+- Write tags bare: `+systemd`, never `+tag:systemd` or `tag:systemd`.
+
+```
+okf-meta search "systemd service logout"          # right
+okf-meta search "+systemd service -windows"       # right
+okf-meta search "systemd" +systemd                # wrong: +systemd is a folder
+okf-meta search "service +tag:systemd"            # wrong: no tag: prefix
+```
+
 How to query:
 
 1. Start with 2-4 bare words from the request, as nouns and tool names.
@@ -64,6 +77,13 @@ command, error message or config key, search the note bodies:
 rg -i -l "<regex>" --glob '*.md' --glob '!.kb-meta/**' .
 rg -i -n -C2 "<regex>" <file>        # show where it matched
 ```
+
+Rules:
+
+- Search the note folders (`.` or e.g. `stage`), never `.kb-meta/`: it
+  holds tool files, not notes.
+- Never pass `-r` to `rg`: it means "replace", not "recursive". `rg`
+  already searches folders recursively.
 
 Prefer `-w` for short words. Combine with step 1: run `rg` on the files
 step 1 returned to confirm a guess.
