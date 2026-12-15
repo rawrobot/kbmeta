@@ -5,9 +5,11 @@
 //! written by older versions (with `topics`, `technologies`, `languages`)
 //! are searched by all of those values too.
 //!
-//! `+x` / `-x` filter on tags and candidates only. Each bare term scores
-//! points for every field it matches: tag 3, title word 2, candidate 1,
-//! description word 1 (see `docs/superpowers/specs/2026-12-15-weighted-search-design.md`).
+//! `+x` / `-x` filter on tags and candidates only, exactly. Each bare term
+//! scores its best field (tag 4, title word 2, candidate 2, description
+//! word 1), plus 1 if it matches any other field too. `x~` also accepts
+//! close matches (prefix of a tag, tag part or word) for fewer points
+//! (see `docs/superpowers/specs/2026-12-15-weighted-search-design.md`).
 
 use crate::pipeline::stage::split_frontmatter;
 use crate::vocab::{CompiledVocab, tag_slug};
@@ -17,11 +19,16 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-/// Points a bare term earns per field it matches.
-const TAG_POINTS: usize = 3;
-const TITLE_POINTS: usize = 2;
-const CANDIDATE_POINTS: usize = 1;
-const DESCRIPTION_POINTS: usize = 1;
+/// Points per field, `(exact, close)`. A term scores its best field, plus
+/// [`EXTRA_FIELD_POINTS`] if it matches any other field too.
+const TAG_POINTS: (usize, usize) = (4, 2);
+const TITLE_POINTS: (usize, usize) = (2, 1);
+const CANDIDATE_POINTS: (usize, usize) = (2, 1);
+const DESCRIPTION_POINTS: (usize, usize) = (1, 1);
+const EXTRA_FIELD_POINTS: usize = 1;
+
+/// Shortest prefix a close match (`x~`) accepts.
+const MIN_CLOSE_LEN: usize = 3;
 
 /// A bare query term in both forms it is matched in.
 #[derive(Debug, PartialEq, Eq)]
@@ -30,6 +37,8 @@ pub struct Term {
     pub tag: String,
     /// The word as typed, lowercased, matched against title and description.
     pub word: String,
+    /// `x~`: close matches count too (see [`close_tag`], [`close_word`]).
+    pub close: bool,
 }
 
 /// A parsed query. `required`/`excluded` are canonical tags or slugs.
@@ -54,13 +63,18 @@ struct NoteFields {
 impl Query {
     /// Parse whitespace-separated terms; each resolved through `vocab`
     /// (synonym -> canonical tag), else slugged. Terms that slug to nothing
-    /// (`+`, `-!!`) are ignored.
+    /// (`+`, `-!!`) are ignored. A trailing `~` marks a bare term as close;
+    /// on `+x~` / `-x~` it is dropped (filters stay exact).
     pub fn parse(text: &str, vocab: &CompiledVocab) -> Self {
         let mut q = Self::default();
         for token in text.split_whitespace() {
             let (sign, term) = match token.as_bytes()[0] {
                 b'+' | b'-' => (Some(token.as_bytes()[0]), &token[1..]),
                 _ => (None, token),
+            };
+            let (term, close) = match term.strip_suffix('~') {
+                Some(t) => (t, true),
+                None => (term, false),
             };
             let tag = normalize(term, vocab);
             if tag.is_empty() {
@@ -72,6 +86,7 @@ impl Query {
                 None if !q.optional.iter().any(|t| t.tag == tag) => q.optional.push(Term {
                     tag,
                     word: term.trim().trim_start_matches('#').to_lowercase(),
+                    close,
                 }),
                 _ => {}
             }
@@ -98,32 +113,50 @@ impl Query {
             matches.push(format!("{field}:{t}"));
         }
         for t in &self.optional {
-            let fields = [
-                ("tag", TAG_POINTS, note.tags.contains(&t.tag), &t.tag),
-                (
-                    "title",
-                    TITLE_POINTS,
-                    has_word(&note.title, &t.word),
-                    &t.word,
-                ),
-                (
-                    "desc",
-                    DESCRIPTION_POINTS,
-                    has_word(&note.description, &t.word),
-                    &t.word,
-                ),
-                (
-                    "cand",
-                    CANDIDATE_POINTS,
-                    note.candidates.contains(&t.tag),
-                    &t.tag,
-                ),
-            ];
-            for (field, points, hit, shown) in fields {
-                if hit {
-                    score += points;
-                    matches.push(format!("{field}:{shown}"));
+            // Per field: exact hit `field:term`, else (for `x~`) close hit
+            // `field~value`, showing the tag or word that matched.
+            let in_set = |set: &BTreeSet<String>| {
+                if set.contains(&t.tag) {
+                    Some((true, t.tag.clone()))
+                } else if t.close {
+                    set.iter()
+                        .find(|v| close_tag(&t.tag, v))
+                        .map(|v| (false, v.clone()))
+                } else {
+                    None
                 }
+            };
+            let in_text = |text: &str| {
+                if has_word(text, &t.word) {
+                    Some((true, t.word.clone()))
+                } else if t.close {
+                    close_word(text, &t.word).map(|w| (false, w))
+                } else {
+                    None
+                }
+            };
+            let fields = [
+                ("tag", TAG_POINTS, in_set(&note.tags)),
+                ("title", TITLE_POINTS, in_text(&note.title)),
+                ("desc", DESCRIPTION_POINTS, in_text(&note.description)),
+                ("cand", CANDIDATE_POINTS, in_set(&note.candidates)),
+            ];
+            let mut best = 0;
+            let mut hits = 0;
+            for (field, (exact_pts, close_pts), hit) in fields {
+                if let Some((exact, shown)) = hit {
+                    let (points, sep) = if exact {
+                        (exact_pts, ':')
+                    } else {
+                        (close_pts, '~')
+                    };
+                    best = best.max(points);
+                    hits += 1;
+                    matches.push(format!("{field}{sep}{shown}"));
+                }
+            }
+            if hits > 0 {
+                score += best + if hits > 1 { EXTRA_FIELD_POINTS } else { 0 };
             }
         }
         let needs_optional = self.required.is_empty() && !self.optional.is_empty();
@@ -142,6 +175,28 @@ fn has_word(text: &str, word: &str) -> bool {
     text.split(|c: char| !c.is_alphanumeric())
         .map(str::to_lowercase)
         .any(|w| w == word || plural(&w, word) || plural(word, &w))
+}
+
+/// Close tag match for `x~`: `term` (at least [`MIN_CLOSE_LEN`] chars)
+/// starts `tag` or one of its `-` parts (`kube` ~ `kubernetes`, `compose` ~
+/// `docker-compose`), or `tag` is a whole `-` part of `term`
+/// (`docker-compose` ~ `docker`).
+fn close_tag(term: &str, tag: &str) -> bool {
+    term.chars().count() >= MIN_CLOSE_LEN
+        && (tag.starts_with(term)
+            || tag.split('-').any(|p| p.starts_with(term))
+            || term.split('-').any(|p| p == tag))
+}
+
+/// Close word match for `x~`: the first word of `text` that `word` (at
+/// least [`MIN_CLOSE_LEN`] chars) starts, lowercased (`boot` ~ `booting`).
+fn close_word(text: &str, word: &str) -> Option<String> {
+    if word.chars().count() < MIN_CLOSE_LEN {
+        return None;
+    }
+    text.split(|c: char| !c.is_alphanumeric())
+        .map(str::to_lowercase)
+        .find(|w| w.starts_with(word))
 }
 
 /// A tag as written in a note or query -> canonical tag or slug. A leading
@@ -213,7 +268,8 @@ pub struct Hit {
     /// Weighted points of the bare query terms matched.
     pub score: usize,
     /// Where terms matched, in query order: `tag:x`, `title:x`, `desc:x`,
-    /// `cand:x` (`+` terms too, without points).
+    /// `cand:x` (`+` terms too, without points); close hits of `x~` as
+    /// `tag~value`, with the tag or word that matched.
     pub matches: Vec<String>,
 }
 
@@ -363,7 +419,7 @@ mod tests {
             &v,
         );
         assert_eq!(r.hits.len(), 1);
-        assert_eq!(r.hits[0].score, 3 + 2 + 1 + 1);
+        assert_eq!(r.hits[0].score, 4 + 2 + 1 + 2);
         assert_eq!(
             r.hits[0].matches,
             [
@@ -376,6 +432,64 @@ mod tests {
     }
 
     #[test]
+    fn term_scores_best_field_plus_one_for_more() {
+        let tmp = TempDir::new("search-best");
+        note(
+            &tmp,
+            "one-term.md",
+            "title: Systemd units\ndescription: systemd\ntags: [systemd]\ncandidates: [systemd]",
+        );
+        note(&tmp, "two-terms.md", "title: X\ntags: [systemd, linux]");
+        let v = vocab();
+        let r = search(&Query::parse("systemd linux", &v), &[tmp.path().into()], &v);
+        assert_eq!(names(&r, &tmp), ["two-terms.md", "one-term.md"]);
+        assert_eq!((r.hits[0].score, r.hits[1].score), (8, 5));
+    }
+
+    #[test]
+    fn close_term_matches_prefixes_for_fewer_points() {
+        let tmp = TempDir::new("search-close");
+        note(&tmp, "k8s.md", "title: Cluster\ntags: [kubernetes]");
+        note(&tmp, "compose.md", "title: X\ncandidates: [docker-compose]");
+        note(&tmp, "boot.md", "title: Booting fast");
+        note(&tmp, "exact.md", "title: Y\ntags: [kube]");
+        let v = vocab();
+        let dirs = [tmp.path().into()];
+
+        let r = search(&Query::parse("kube", &v), &dirs, &v);
+        assert_eq!(names(&r, &tmp), ["exact.md"]);
+
+        let r = search(&Query::parse("kube~", &v), &dirs, &v);
+        assert_eq!(names(&r, &tmp), ["exact.md", "k8s.md"]);
+        assert_eq!((r.hits[0].score, r.hits[1].score), (4, 2));
+        assert_eq!(r.hits[1].matches, ["tag~kubernetes"]);
+
+        let r = search(&Query::parse("compose~ boot~", &v), &dirs, &v);
+        assert_eq!(names(&r, &tmp), ["boot.md", "compose.md"]);
+        assert_eq!(r.hits[0].matches, ["title~booting"]);
+        assert_eq!(r.hits[1].matches, ["cand~docker-compose"]);
+    }
+
+    #[test]
+    fn close_needs_three_chars_and_whole_parts_back() {
+        assert!(close_tag("docker-compose", "docker"));
+        assert!(!close_tag("docker-compose", "dock"));
+        assert!(!close_tag("go", "golang"));
+        assert!(close_tag("gol", "golang"));
+        assert_eq!(close_word("Go tips", "go"), None);
+    }
+
+    #[test]
+    fn tilde_marks_bare_terms_only() {
+        let q = Query::parse("kube~ +linux~ -win~ shell", &vocab());
+        assert_eq!(q.required, ["linux"]);
+        assert_eq!(q.excluded, ["win"]);
+        let close: Vec<bool> = q.optional.iter().map(|t| t.close).collect();
+        assert_eq!(close, [true, false]);
+        assert_eq!(q.optional[0].word, "kube");
+    }
+
+    #[test]
     fn tag_match_outranks_title_match() {
         let tmp = TempDir::new("search-rank");
         note(&tmp, "a.md", "title: Shell tricks");
@@ -383,7 +497,7 @@ mod tests {
         let v = vocab();
         let r = search(&Query::parse("shell", &v), &[tmp.path().into()], &v);
         assert_eq!(names(&r, &tmp), ["b.md", "a.md"]);
-        assert_eq!((r.hits[0].score, r.hits[1].score), (3, 2));
+        assert_eq!((r.hits[0].score, r.hits[1].score), (4, 2));
     }
 
     #[test]
@@ -419,7 +533,7 @@ mod tests {
             &vocab(),
         );
         assert_eq!(names(&r, &tmp), ["a/shell-linux.md", "shell-only.md"]);
-        assert_eq!(r.hits[0].score, 3);
+        assert_eq!(r.hits[0].score, 4);
         assert_eq!(r.hits[0].title.as_deref(), Some("A"));
         assert_eq!(r.scanned, 4);
     }

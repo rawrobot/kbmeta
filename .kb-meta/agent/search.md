@@ -24,9 +24,13 @@ okf-meta search "<query>" [folders...]     # default folder: .
 
 Query terms, separated by spaces:
 
-- `word`: ranks results. Points per field it matches: tag 3, title word 2,
-  candidate 1, description word 1. With no `+` term, at least one word must
-  match.
+- `word`: ranks results. A word scores its best field: tag 4, title word
+  2, candidate 2, description word 1; plus 1 if it matches another field
+  too. With no `+` term, at least one word must match.
+- `word~`: close match, also accepts prefixes of at least 3 letters:
+  `kube~` finds the tag `kubernetes`, `compose~` finds `docker-compose`,
+  `boot~` finds "booting" in titles. Close hits score less (tag 2, others
+  1) and show as `tag~kubernetes`. Bare words only; `+x~` is just `+x`.
 - `+tag`: the note must have this tag or candidate (title and description
   do not count).
 - `-tag`: the note must not have this tag or candidate.
@@ -34,7 +38,7 @@ Query terms, separated by spaces:
 Synonyms are resolved through the vocabulary (`sh` finds `bash`). Title
 and description words match whole words, ignoring case and simple plurals
 (`service` = `services`), but not other forms (`boot` does not match
-`booting`).
+`booting`; `boot~` does).
 
 Output, best first:
 
@@ -64,8 +68,8 @@ How to query:
 2. Look up the request's topics in `vocab.yaml`; use the `canonical`
    spelling. Use `+tag` only when the request clearly demands that topic.
 3. Too many hits: add a `+tag` or `-tag`. No hits: drop words, try
-   synonyms, singular forms, or the word stem as it appears in titles.
-4. Score 1-2 with only `desc:` or `cand:` matches is weak; check those by
+   synonyms, singular forms, or close matches on stems (`config~`).
+4. Score 1-2 with only `desc:`, `cand:` or close (`~`) matches is weak; check those by
    reading the note's frontmatter before reporting them.
 
 ## Step 2: body search with rg

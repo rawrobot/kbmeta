@@ -19,14 +19,22 @@ Query syntax unchanged: `+x` required, `-x` excluded, bare terms rank.
 - `+x` / `-x` check **tags and candidates only** (after vocabulary
   synonyms), a precise filter. Old fields `topics`, `technologies`,
   `languages` count as tags.
-- Each bare term scores points for every field it matches:
+- Each bare term scores its best field, plus 1 if it matches any other
+  field too (so covering more terms beats one term in many fields):
 
-  | match | points |
-  |---|---|
-  | tag (after synonyms) | 3 |
-  | word in title | 2 |
-  | candidate | 1 |
-  | word in description | 1 |
+  | match | exact | close (`x~`) |
+  |---|---|---|
+  | tag (after synonyms) | 4 | 2 |
+  | word in title | 2 | 1 |
+  | candidate | 2 | 1 |
+  | word in description | 1 | 1 |
+
+- `x~` (bare terms only; dropped on `+x~` / `-x~`) also accepts close
+  matches, prefix at least 3 chars: the term starts a tag/candidate or one
+  of its `-` parts (`kube~` ~ `kubernetes`, `compose~` ~ `docker-compose`),
+  a tag is a whole `-` part of the term (`docker-compose~` ~ `docker`), or
+  the term starts a title/description word (`boot~` ~ `booting`). Label
+  shows the matched value: `tag~kubernetes`.
 
 - Title/description: case-insensitive whole-word match, words split on
   non-alphanumerics; simple plurals match both ways (`service` /

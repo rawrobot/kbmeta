@@ -11,8 +11,10 @@ use std::path::PathBuf;
 #[derive(Args)]
 pub struct Search {
     /// `+tag` required, `-tag` excluded (tags and candidates only); bare
-    /// words rank results: tag 3, title word 2, candidate 1, description
-    /// word 1 (with no `+tag`, at least one bare word must match).
+    /// words rank results by their best field: tag 4, title word 2,
+    /// candidate 2, description word 1, plus 1 if another field matches too
+    /// (with no `+tag`, at least one bare word must match). `word~` also
+    /// accepts prefixes (`kube~` finds `kubernetes`) for fewer points.
     /// Synonyms from the vocabulary work: `bash` finds `shell`.
     query: String,
 
