@@ -350,7 +350,7 @@ mod tests {
         }
     }
 
-    fn parse_run(extra: &[&str]) -> Run {
+    fn try_parse_run(extra: &[&str]) -> std::result::Result<Run, clap::Error> {
         use clap::Parser;
         #[derive(Parser)]
         struct Wrapper {
@@ -358,7 +358,11 @@ mod tests {
             run: Run,
         }
         let args = [&["test"][..], extra].concat();
-        Wrapper::try_parse_from(args).unwrap().run
+        Wrapper::try_parse_from(args).map(|parsed| parsed.run)
+    }
+
+    fn parse_run(extra: &[&str]) -> Run {
+        try_parse_run(extra).unwrap()
     }
 
     #[test]
@@ -536,11 +540,12 @@ mod tests {
             (s.engine.as_str(), s.codex_model.as_deref()),
             ("llama", Some("x"))
         );
-        let err = parse_run(&["--engine", "gpt"])
-            .settings(&d)
-            .unwrap_err()
+        let err = try_parse_run(&["--engine", "gpt"])
+            .err()
+            .unwrap()
             .to_string();
-        assert_eq!(err, "unknown engine \"gpt\"; known: codex, llama");
+        assert!(err.contains("invalid value 'gpt'"), "{err}");
+        assert!(err.contains("possible values: llama, codex"), "{err}");
     }
 
     #[test]
