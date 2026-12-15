@@ -11,7 +11,7 @@ use crate::pipeline::stage::Stage;
 use crate::pipeline::{self, Engine, Outcome, Pipeline};
 use crate::vocab::VocabFile;
 use anyhow::{Context, Result, bail};
-use clap::Args;
+use clap::{Args, ValueEnum};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -36,8 +36,8 @@ pub struct Run {
 
     /// LLM backend: llama (llama-server over HTTP) or codex (`codex exec`,
     /// its own default model unless --model is given) [config: llm.engine; default: llama]
-    #[arg(long, value_name = "ENGINE")]
-    engine: Option<String>,
+    #[arg(long, value_name = "ENGINE", value_enum)]
+    engine: Option<LlmEngine>,
 
     /// LLM server base URL [env: LLAMA_ENDPOINT; config: llm.endpoint;
     /// default: http://127.0.0.1:8080]
@@ -93,6 +93,21 @@ pub struct Run {
     no_think: bool,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum LlmEngine {
+    Llama,
+    Codex,
+}
+
+impl LlmEngine {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Llama => "llama",
+            Self::Codex => "codex",
+        }
+    }
+}
+
 /// Every `run` setting after merging flag/env, config file and default.
 /// The command body reads only this, never the raw flags.
 #[derive(Debug, PartialEq, Eq)]
@@ -129,7 +144,11 @@ impl Run {
                 .as_deref()
                 .and_then(|var| std::env::var(var).ok())
         });
-        let engine = pick(self.engine, cfg.llm.engine.clone(), defaults::ENGINE.into());
+        let engine = pick(
+            self.engine.map(|engine| engine.as_str().to_owned()),
+            cfg.llm.engine.clone(),
+            defaults::ENGINE.into(),
+        );
         if !matches!(engine.as_str(), "llama" | "codex") {
             bail!("unknown engine \"{engine}\"; known: codex, llama");
         }

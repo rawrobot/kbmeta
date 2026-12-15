@@ -71,6 +71,8 @@ pub struct ConfigFile {
     pub run: RunSection,
     #[serde(default)]
     pub tag_audit: TagAuditSection,
+    #[serde(default)]
+    pub search: SearchSection,
     /// `[prompts]`: system prompts for `run`, by alias. Empty = the built-in
     /// list (see [`ConfigFile::prompt_list`]).
     #[serde(default)]
@@ -130,6 +132,14 @@ pub struct TagAuditSection {
     pub output: Option<PathBuf>,
 }
 
+/// `[search]`: directories to omit from recursive searches.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SearchSection {
+    #[serde(default)]
+    pub exclude: Vec<PathBuf>,
+}
+
 impl ConfigFile {
     /// Load the settings of the KB at `root`: `<root>/.kb-meta/` must exist;
     /// `config.toml` in it is optional (missing = every key unset).
@@ -180,6 +190,11 @@ impl ConfigFile {
         {
             if slot.is_relative() {
                 *slot = root.join(&*slot);
+            }
+        }
+        for path in &mut cfg.search.exclude {
+            if path.is_relative() {
+                *path = root.join(&*path);
             }
         }
         Ok(cfg)
@@ -458,6 +473,13 @@ impl ConfigFile {
                 path(&self.tag_audit.output),
                 def(defaults::TAG_AUDIT_OUTPUT),
                 "where tag-audit writes the review request",
+            ),
+            one(
+                "search.exclude",
+                None,
+                Some(text(&self.search.exclude)),
+                Some("[]".into()),
+                "directories omitted by recursive search (relative to KB root)",
             ),
         ]
     }

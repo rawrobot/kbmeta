@@ -17,6 +17,29 @@ cargo build --release
 cp target/release/kb-meta ~/.local/bin/
 ```
 
+## Quick start
+
+From the root of a new knowledge base:
+
+```
+kb-meta init
+```
+
+`init` creates `.kb-meta/config.toml` with a commented example of every
+setting and creates `inbox/`. It does not ship a prompt, schema or vocabulary;
+copy `prompt.md` and `schema.yaml` into `.kb-meta/pipeline/`, and
+`vocab.yaml` and `tag_audit_prompt.md` into `.kb-meta/vocab/` from an existing
+knowledge base. Then put Markdown notes in `inbox/` and run:
+
+```
+kb-meta run
+kb-meta search "systemd service"
+```
+
+The default `run` engine is a local llama-server. Configure its endpoint in
+`.kb-meta/config.toml` or with `LLAMA_ENDPOINT`. To use `codex exec`, set
+`llm.engine = "codex"` or pass `--engine codex`.
+
 ## Knowledge-base layout
 
 Run commands from the knowledge-base root (the folder that holds
@@ -25,19 +48,24 @@ Run commands from the knowledge-base root (the folder that holds
 ```
 .kb-meta/
   config.toml              settings (see `kb-meta config`)
-  pipeline/prompt.md       prompt sent with each note
+  pipeline/prompt.md       default prompt sent with each note
   pipeline/schema.yaml     JSON schema of the LLM answer
-  vocab/vocab.yaml         controlled tags and their aliases
+  pipeline/prompts/        optional additional named prompts
+  pipeline/dumps/          optional request dumps
+  vocab/vocab.yaml         controlled tags, aliases and rejected terms
   vocab/new_terms.jsonl    review queue: candidates per note
   vocab/tag_audit_prompt.md rules for the vocabulary review
-  agent/search.md          instructions for an LLM agent that finds notes
+  vocab/backups/           vocabulary backups made by `vocab-apply`
 inbox/                     raw notes to process
 stage/                     processed notes with frontmatter
+kb/                        optional notes searched by default
 ```
 
-`kb-meta init` creates `.kb-meta/config.toml` and `inbox/`. Prompts,
-schema and vocabulary are not created: copy them from this repository's
-`.kb-meta/`, which is a working example.
+The `agent/search.md` instructions are optional and are included in this
+repository under `.kb-meta/agent/`. Set `KB_META_ROOT` or pass `--root <dir>`
+to select a knowledge base from another working directory. Config paths are
+relative to the knowledge-base root; command-line paths are relative to the
+current directory. `init` never overwrites existing files.
 
 ## Notes and tags
 
@@ -93,7 +121,14 @@ tags:
 kb-meta run                         # all of inbox/
 kb-meta run -i inbox/note.md --force
 kb-meta run --engine codex          # `codex exec` instead of llama-server
+kb-meta run --prompt article        # select a named prompt alias
 ```
+
+Named prompts are configured in `[prompts]` as `alias = "path"` entries;
+paths are relative to the KB root. `run.prompt` selects the default alias
+when `--prompt` is omitted. With no `[prompts]` entries, the built-in `default`
+alias points to `.kb-meta/pipeline/prompt.md`; a non-empty section replaces
+that alias list.
 
 The default engine is `llama`: an OpenAI-compatible server
 (`llm.endpoint`, default `http://127.0.0.1:8080`). Notes whose exact
@@ -106,11 +141,26 @@ the inbox.
 ### search
 
 ```
-kb-meta search "<query>" [folders...]    # default folder: .
+kb-meta search "<query>" [folders...]    # default folder: kb/
 ```
 
 The whole query is one quoted argument; anything after it is a folder.
-Every `*.md` file with frontmatter is searched (hidden folders skipped).
+Search reads Markdown frontmatter only (hidden folders skipped); it does not
+search note bodies. Bare words rank notes by tag, title, candidate and
+description matches. `word~` additionally accepts close prefix matches (for
+example, `kube~` can match `kubernetes`). Use `+tag` and `-tag` for exact
+required and excluded tag filters. Overlapping folder arguments do not
+duplicate results. Unreadable files and files with missing or invalid
+frontmatter are reported in a skipped-file summary.
+
+Folders listed under `[search].exclude` in `config.toml` are excluded from
+every search, including when folders are passed on the command line. Relative
+exclusions are resolved against the knowledge-base root:
+
+```toml
+[search]
+exclude = ["kb/private", "archive"]
+```
 
 | term | meaning |
 |---|---|
@@ -185,4 +235,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Design notes and plans are in `docs/superpowers/`.
+The dated design notes and implementation plans in `docs/superpowers/` are
+development history and may describe earlier or proposed behavior; the CLI
+help and this README describe the current interface. The pi setup guide is at
+[`docs/tools/set-pi.md`](docs/tools/set-pi.md).

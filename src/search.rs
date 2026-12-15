@@ -283,17 +283,32 @@ pub struct Hit {
 pub struct SearchResult {
     pub hits: Vec<Hit>,
     pub scanned: usize,
+    /// Markdown files that could not be read.
+    pub unreadable: usize,
+    /// Readable Markdown files with no frontmatter or invalid YAML frontmatter.
+    pub invalid_frontmatter: usize,
 }
 
 /// Search every `*.md` with YAML frontmatter under `roots` (recursively,
-/// hidden folders skipped). Unreadable files and files without frontmatter
-/// are not notes and are skipped silently.
+/// hidden folders skipped). Kept as the no-exclusions convenience function.
 pub fn search(query: &Query, roots: &[PathBuf], vocab: &CompiledVocab) -> SearchResult {
+    search_excluding(query, roots, &[], vocab)
+}
+
+/// Search recursively while omitting any paths in `excluded` and their
+/// descendants. Matching files are deduplicated across overlapping roots.
+pub fn search_excluding(
+    query: &Query,
+    roots: &[PathBuf],
+    excluded: &[PathBuf],
+    vocab: &CompiledVocab,
+) -> SearchResult {
     let mut result = SearchResult::default();
+    let mut seen = BTreeSet::new();
     for root in roots {
-        let walker = WalkDir::new(root)
-            .into_iter()
-            .filter_entry(|e| e.depth() == 0 || !is_hidden(e.path()));
+        let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
+            (e.depth() == 0 || !is_hidden(e.path())) && !is_excluded(e.path(), excluded)
+        });
         for entry in walker.filter_map(Result::ok) {
             let path = entry.path();
             if !entry.file_type().is_file()
@@ -301,7 +316,20 @@ pub fn search(query: &Query, roots: &[PathBuf], vocab: &CompiledVocab) -> Search
             {
                 continue;
             }
-            let Some(header) = read_header(path) else {
+            let identity = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            if !seen.insert(identity) {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(path) else {
+                result.unreadable += 1;
+                continue;
+            };
+            let Some((fm, _)) = split_frontmatter(&text) else {
+                result.invalid_frontmatter += 1;
+                continue;
+            };
+            let Ok(header) = serde_yaml::from_str::<NoteHeader>(fm) else {
+                result.invalid_frontmatter += 1;
                 continue;
             };
             result.scanned += 1;
@@ -345,17 +373,19 @@ pub fn search(query: &Query, roots: &[PathBuf], vocab: &CompiledVocab) -> Search
     result
 }
 
+fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    excluded.iter().any(|excluded| {
+        let excluded = fs::canonicalize(excluded).unwrap_or_else(|_| excluded.clone());
+        path.starts_with(excluded)
+    })
+}
+
 /// `.git`, `.obsidian`, ... (but not `.` or `..` given as a root).
 fn is_hidden(path: &Path) -> bool {
     path.file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with('.') && n != "." && n != "..")
-}
-
-fn read_header(path: &Path) -> Option<NoteHeader> {
-    let text = fs::read_to_string(path).ok()?;
-    let (fm, _) = split_frontmatter(&text)?;
-    serde_yaml::from_str(fm).ok()
 }
 
 #[cfg(test)]
