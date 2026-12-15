@@ -1,4 +1,4 @@
-//! `search`: find notes by tags, e.g. `okf-meta search "+shell linux -windows" ~/kb`.
+//! `search`: find notes by metadata, e.g. `okf-meta search "+shell linux -windows" ~/kb`.
 
 use crate::config::ConfigFile;
 use crate::search::{Query, search};
@@ -10,8 +10,9 @@ use std::path::PathBuf;
 
 #[derive(Args)]
 pub struct Search {
-    /// Tags to look for: `+tag` required, `-tag` excluded, bare tags rank
-    /// results (with no `+tag`, at least one bare tag must match).
+    /// `+tag` required, `-tag` excluded (tags and candidates only); bare
+    /// words rank results: tag 3, title word 2, candidate 1, description
+    /// word 1 (with no `+tag`, at least one bare word must match).
     /// Synonyms from the vocabulary work: `bash` finds `shell`.
     query: String,
 
@@ -41,10 +42,11 @@ impl Search {
             let title = hit.title.as_deref().unwrap_or("(no title)");
             writeln!(
                 out,
-                "{} — {}  [{}]",
+                "{}  {} — {}  [{}]",
+                hit.score,
                 hit.path.display(),
                 title,
-                hit.tags.join(", ")
+                hit.matches.join(" ")
             )?;
         }
         writeln!(
@@ -70,13 +72,14 @@ mod tests {
         let vocab: VocabFile =
             serde_yaml::from_str("tags:\n  - canonical: shell\n    aliases: [bash]\n").unwrap();
         let cmd = Search {
-            query: "+shell".into(),
+            query: "+shell note".into(),
             dirs: vec![tmp.path().into()],
         };
         let mut out = Vec::new();
         cmd.execute(&vocab, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
-        assert!(out.contains("n.md — Note  [shell]"), "{out}");
+        assert!(out.starts_with("2  "), "{out}");
+        assert!(out.contains("n.md — Note  [tag:shell title:note]"), "{out}");
         assert!(out.ends_with("1 of 2 notes matched\n"), "{out}");
     }
 
