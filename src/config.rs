@@ -89,7 +89,7 @@ pub struct ConfigFile {
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LlmSection {
-    /// `llama` or `codex`.
+    /// `llama`, `codex` or `reply`.
     pub engine: Option<String>,
     pub endpoint: Option<String>,
     pub model: Option<String>,
@@ -346,7 +346,7 @@ impl ConfigFile {
                 None,
                 self.llm.engine.as_ref().map(text),
                 def(defaults::ENGINE),
-                "LLM backend for run: llama (llama-server) or codex (codex exec)",
+                "LLM backend for run: llama (llama-server), codex (codex exec) or reply (saved note.json)",
             ),
             one(
                 "llm.endpoint",

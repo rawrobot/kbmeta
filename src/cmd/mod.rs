@@ -3,18 +3,14 @@
 //! dispatches, so adding a command means a new file here plus one enum variant.
 
 mod config;
-mod ingest;
 mod init;
-mod prepare;
 mod run;
 mod search;
 mod tag_audit;
 mod vocab_apply;
 
 pub use config::ShowConfig;
-pub use ingest::Ingest;
 pub use init::Init;
-pub use prepare::Prepare;
 pub use run::Run;
 pub use search::Search;
 pub use tag_audit::TagAudit;
@@ -31,13 +27,8 @@ pub enum Command {
     /// Create .kb-meta/ with an example config.toml, and inbox/
     Init(Init),
 
-    /// Print the JSON Schema sent to the LLM
-    Prepare(Prepare),
-
-    /// Normalize an existing LLM JSON response and write staged Markdown + YAML frontmatter
-    Ingest(Ingest),
-
-    /// Process a single Markdown file or an entire input folder via llama-server
+    /// Process a single Markdown file or an entire input folder through an LLM
+    /// engine (or saved replies) into staged notes
     Run(Run),
 
     /// Find notes by tags: "+required -excluded optional"
@@ -63,8 +54,6 @@ impl Command {
     pub fn run(self, vocab: VocabFile, vocab_path: &Path, cfg: &ConfigFile) -> Result<()> {
         match self {
             Command::Init(_) => unreachable!("init runs before config and vocabulary load"),
-            Command::Prepare(cmd) => cmd.run(cfg),
-            Command::Ingest(cmd) => cmd.run(vocab, cfg),
             Command::Run(cmd) => cmd.run(vocab, cfg),
             Command::Search(cmd) => cmd.run(vocab, cfg),
             Command::TagAudit(cmd) => cmd.run(vocab, cfg),

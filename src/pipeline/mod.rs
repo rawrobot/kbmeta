@@ -37,16 +37,20 @@ pub enum Outcome {
     AlreadyStaged(PathBuf),
 }
 
-/// Which LLM backend answers (`run --engine`).
+/// Which backend answers (`run --engine`).
 pub enum Engine {
     Llama(LlamaServer),
     Codex(codex::Codex),
+    /// No LLM call: the answer is a saved reply next to the source,
+    /// `note.md` -> `note.json` (e.g. pasted from a chat UI).
+    Reply,
 }
 
 impl Engine {
-    /// Ask the backend for metadata; returns the raw JSON answer text.
+    /// Get the metadata answer for `source`; returns the raw JSON text.
     pub fn generate_metadata(
         &self,
+        source: &Path,
         system: &str,
         document: &str,
         schema: &Value,
@@ -54,8 +58,18 @@ impl Engine {
         match self {
             Engine::Llama(l) => l.generate_metadata(system, document, schema),
             Engine::Codex(c) => c.generate_metadata(system, document, schema),
+            Engine::Reply => {
+                let reply = reply_path(source);
+                fs::read_to_string(&reply)
+                    .with_context(|| format!("no reply file {}", reply.display()))
+            }
         }
     }
+}
+
+/// Where `--engine reply` looks for the saved answer to `source`.
+fn reply_path(source: &Path) -> PathBuf {
+    source.with_extension("json")
 }
 
 pub struct Pipeline {
@@ -63,7 +77,7 @@ pub struct Pipeline {
     compiled: CompiledVocab,
     base_prompt: String,
     schema: Value,
-    llama: Engine,
+    engine: Engine,
     stage: Stage,
     /// Re-process sources that are already staged.
     force: bool,
@@ -79,7 +93,7 @@ impl Pipeline {
         vocab: VocabFile,
         base_prompt: String,
         schema: Value,
-        llama: Engine,
+        engine: Engine,
         stage: Stage,
         force: bool,
     ) -> Self {
@@ -88,7 +102,7 @@ impl Pipeline {
             compiled,
             base_prompt,
             schema,
-            llama,
+            engine,
             stage,
             force,
             dump: None,
@@ -133,7 +147,9 @@ impl Pipeline {
         // Everything else (evidence checks, duplicate check, staged body)
         // uses the full `md`.
         let llm_doc = self.digest.apply(&md);
-        if let Cow::Owned(short) = &llm_doc {
+        if let Cow::Owned(short) = &llm_doc
+            && !matches!(self.engine, Engine::Reply)
+        {
             println!(
                 "[CUT]  {}: {} -> {} chars sent to the LLM",
                 path.display(),
@@ -145,16 +161,16 @@ impl Pipeline {
         // Dump before the call, so the request is on disk even if the call
         // fails. A dump error is only a warning: debug output must never
         // cost the user a processed file.
-        if let (Some(dump), Engine::Llama(llama)) = (&self.dump, &self.llama) {
+        if let (Some(dump), Engine::Llama(llama)) = (&self.dump, &self.engine) {
             match dump.write(path, llama, &system_prompt, &llm_doc, &self.schema) {
                 Ok(p) => println!("[REQ]  {} -> {}", path.display(), p.display()),
                 Err(e) => eprintln!("[WARN] request dump failed for {}: {:#}", path.display(), e),
             }
         }
 
-        let raw_json = self
-            .llama
-            .generate_metadata(&system_prompt, &llm_doc, &self.schema)?;
+        let raw_json =
+            self.engine
+                .generate_metadata(path, &system_prompt, &llm_doc, &self.schema)?;
         self.stage
             .ingest(&raw_json, &md, &self.compiled)
             .map(Outcome::Staged)
@@ -405,5 +421,49 @@ mod tests {
 
         let err = offline_pipeline(&tmp, false).process(&src).unwrap_err();
         assert!(format!("{err:#}").contains("Failed to reach llama-server"));
+    }
+
+    fn reply_pipeline(tmp: &TempDir) -> Pipeline {
+        let dir = tmp.path().join("stage");
+        let stage = Stage::open(&dir, &dir.join("q.jsonl")).unwrap();
+        Pipeline::new(
+            VocabFile::default(),
+            "prompt".into(),
+            serde_json::json!({}),
+            Engine::Reply,
+            stage,
+            false,
+        )
+    }
+
+    #[test]
+    fn reply_engine_stages_note_from_sibling_json() {
+        let tmp = TempDir::new("reply");
+        let src = tmp.write("inbox/doc.md", "# Doc\n");
+        tmp.write(
+            "inbox/doc.json",
+            "```json\n{\"type\":\"Note\",\"title\":\"T\",\"description\":\"D\",\"filename\":\"from-reply\"}\n```",
+        );
+
+        let outcome = reply_pipeline(&tmp).process(&src).unwrap();
+
+        assert_eq!(
+            outcome,
+            Outcome::Staged(tmp.path().join("stage/from-reply.md"))
+        );
+    }
+
+    #[test]
+    fn reply_engine_names_missing_reply_file() {
+        let tmp = TempDir::new("reply-missing");
+        let src = tmp.write("inbox/doc.md", "# Doc\n");
+
+        let err = reply_pipeline(&tmp).process(&src).unwrap_err();
+
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("no reply file") && msg.contains("doc.json"),
+            "{msg}"
+        );
     }
 }

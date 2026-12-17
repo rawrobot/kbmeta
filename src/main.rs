@@ -60,17 +60,8 @@ mod tests {
     #[test]
     fn every_subcommand_parses() {
         for args in [
-            &["kb-meta", "prepare", "-s", "schema.yaml"][..],
-            &["kb-meta", "vocab-apply", "reply.yaml", "--dry-run"],
-            &[
-                "kb-meta",
-                "ingest",
-                "-d",
-                "a.md",
-                "-r",
-                "resp.json",
-                "--force",
-            ],
+            &["kb-meta", "vocab-apply", "reply.yaml", "--dry-run"][..],
+            &["kb-meta", "run", "--engine", "reply"],
             &[
                 "kb-meta",
                 "run",

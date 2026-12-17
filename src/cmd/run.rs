@@ -1,5 +1,5 @@
-//! `run`: the main batch command. Send each Markdown file to llama-server,
-//! stage the result, optionally archive the source.
+//! `run`: the main batch command. Get metadata for each Markdown file from
+//! the selected engine, stage the result, optionally archive the source.
 
 use crate::config::{ConfigFile, defaults, pick};
 use crate::pipeline::archive::Archive;
@@ -34,8 +34,10 @@ pub struct Run {
     #[arg(short, long)]
     schema: Option<PathBuf>,
 
-    /// LLM backend: llama (llama-server over HTTP) or codex (`codex exec`,
-    /// its own default model unless --model is given) [config: llm.engine; default: llama]
+    /// LLM backend: llama (llama-server over HTTP), codex (`codex exec`,
+    /// its own default model unless --model is given) or reply (no LLM: read
+    /// the saved JSON reply note.json next to each note.md)
+    /// [config: llm.engine; default: llama]
     #[arg(long, value_name = "ENGINE", value_enum)]
     engine: Option<LlmEngine>,
 
@@ -97,6 +99,7 @@ pub struct Run {
 enum LlmEngine {
     Llama,
     Codex,
+    Reply,
 }
 
 impl LlmEngine {
@@ -104,6 +107,7 @@ impl LlmEngine {
         match self {
             Self::Llama => "llama",
             Self::Codex => "codex",
+            Self::Reply => "reply",
         }
     }
 }
@@ -115,7 +119,7 @@ pub struct RunSettings {
     pub input: PathBuf,
     pub prompt: PathBuf,
     pub schema: PathBuf,
-    /// `llama` or `codex`.
+    /// `llama`, `codex` or `reply`.
     pub engine: String,
     /// `--model` from the command line only: llm.model belongs to llama.
     pub codex_model: Option<String>,
@@ -149,8 +153,8 @@ impl Run {
             cfg.llm.engine.clone(),
             defaults::ENGINE.into(),
         );
-        if !matches!(engine.as_str(), "llama" | "codex") {
-            bail!("unknown engine \"{engine}\"; known: codex, llama");
+        if !matches!(engine.as_str(), "llama" | "codex" | "reply") {
+            bail!("unknown engine \"{engine}\"; known: codex, llama, reply");
         }
         Ok(RunSettings {
             engine,
@@ -224,13 +228,13 @@ impl RunSettings {
             .with_context(|| format!("Failed to read {:?}", self.prompt))?;
         let schema = VocabFile::load_llm_schema(&self.schema)?;
         let timeout = self.response_timeout();
-        let llama = if self.engine == "codex" {
-            Engine::Codex(Codex::new(self.codex_model))
-        } else {
-            Engine::Llama(
+        let engine = match self.engine.as_str() {
+            "codex" => Engine::Codex(Codex::new(self.codex_model)),
+            "reply" => Engine::Reply,
+            _ => Engine::Llama(
                 LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?
                     .with_no_think(self.no_think),
-            )
+            ),
         };
         let stage = Stage::open(&self.stage_dir, &self.new_terms_queue)?;
         let archive = self
@@ -250,7 +254,7 @@ impl RunSettings {
             return Ok(());
         }
 
-        let mut pipeline = Pipeline::new(vocab, base_prompt, schema, llama, stage, self.force)
+        let mut pipeline = Pipeline::new(vocab, base_prompt, schema, engine, stage, self.force)
             .with_digest(Digest::new(self.max_chars));
         if self.dump_requests {
             // Dumps go to their own folder (`.kb-meta/pipeline/dumps` by
@@ -545,7 +549,10 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(err.contains("invalid value 'gpt'"), "{err}");
-        assert!(err.contains("possible values: llama, codex"), "{err}");
+        assert!(
+            err.contains("possible values: llama, codex, reply"),
+            "{err}"
+        );
     }
 
     #[test]

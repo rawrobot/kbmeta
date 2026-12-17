@@ -38,7 +38,9 @@ kb-meta search "systemd service"
 
 The default `run` engine is a local llama-server. Configure its endpoint in
 `.kb-meta/config.toml` or with `LLAMA_ENDPOINT`. To use `codex exec`, set
-`llm.engine = "codex"` or pass `--engine codex`.
+`llm.engine = "codex"` or pass `--engine codex`. To use a reply you got
+elsewhere (e.g. a chat UI), save it as `note.json` next to `note.md` and pass
+`--engine reply`.
 
 ## Knowledge-base layout
 
@@ -106,8 +108,6 @@ tags:
 | `init` | create `.kb-meta/config.toml` and `inbox/` |
 | `config` | print effective settings (config file, env vars, defaults) |
 | `run` | process one `.md` file or a folder through the LLM into `stage/` |
-| `prepare` | print the JSON schema sent to the LLM |
-| `ingest` | turn an LLM JSON answer you already have into a staged note |
 | `search` | find notes by metadata |
 | `tag-audit` | build a request asking a strong LLM to review the candidates |
 | `vocab-apply` | apply that LLM's reply to `vocab.yaml` |
@@ -121,6 +121,7 @@ tags:
 kb-meta run                         # all of inbox/
 kb-meta run -i inbox/note.md --force
 kb-meta run --engine codex          # `codex exec` instead of llama-server
+kb-meta run --engine reply          # no LLM: read note.json next to each note.md
 kb-meta run --prompt article        # select a named prompt alias
 ```
 
@@ -137,6 +138,12 @@ documents go to the model as a digest (`--max-chars`, default 8000); the
 staged note always keeps the full text. `--no-think` turns off thinking on
 hybrid models like Qwen3. `--archive-dir` moves processed sources out of
 the inbox.
+
+`--engine reply` calls no LLM. For each `note.md` it reads `note.json`
+(the JSON object the schema describes; a ```` ```json ```` fence around it is
+fine). A missing reply fails that note only, and the batch goes on. To get a
+request to paste into a chat UI, run once with `--dump-requests` on the
+`llama` engine: the dump is written even if no server answers.
 
 ### search
 

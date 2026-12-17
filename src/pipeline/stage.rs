@@ -25,20 +25,6 @@ pub enum DocType {
     Cheatsheet,
 }
 
-/// The `new_terms` block of replies from older schemas, where the model had
-/// to sort out unknown terms itself. Only parsed, never written: its terms are
-/// merged into the main lists and classified like any other value (see
-/// [`Stage::ingest`]). Kept so old saved replies still work with `ingest`.
-#[derive(Debug, Deserialize, Default, Clone)]
-pub struct NewTerms {
-    #[serde(default)]
-    pub tags: Vec<String>,
-    #[serde(default)]
-    pub topics: Vec<String>,
-    #[serde(default)]
-    pub technologies: Vec<String>,
-}
-
 /// Most tags kept on a note (matches `maxItems` in the shipped schema).
 const MAX_TAGS: usize = 10;
 
@@ -55,23 +41,12 @@ struct LlmResponse {
     #[serde(default)]
     tags: Vec<String>,
     filename: String,
-    /// Replies saved with the old four-field schema still `ingest`: their
-    /// `topics`, `technologies`, `languages` and `new_terms` values are
-    /// merged into the tags (see [`LlmResponse::all_tags`]).
-    #[serde(default)]
-    topics: Vec<String>,
-    #[serde(default)]
-    technologies: Vec<String>,
-    #[serde(default)]
-    languages: Vec<String>,
-    #[serde(default)]
-    new_terms: NewTerms,
 }
 
 impl LlmResponse {
     /// Parse the model's reply. Tolerates a Markdown code fence around the
     /// JSON (```` ```json ... ``` ````): some models add one when constrained
-    /// decoding is off, e.g. when the JSON is pasted into `ingest` by hand.
+    /// decoding is off, e.g. in a reply pasted from a chat UI (`--engine reply`).
     fn parse(raw: &str) -> Result<Self> {
         let clean = raw
             .trim()
@@ -80,25 +55,6 @@ impl LlmResponse {
             .trim_end_matches("```")
             .trim();
         serde_json::from_str(clean).context("Invalid LLM JSON")
-    }
-
-    /// Every tag the reply proposes, in order: `tags` first, then the
-    /// values of the old four-field schema.
-    fn all_tags(&self) -> Vec<String> {
-        let n = &self.new_terms;
-        [
-            &self.tags,
-            &self.topics,
-            &self.technologies,
-            &self.languages,
-            &n.tags,
-            &n.topics,
-            &n.technologies,
-        ]
-        .into_iter()
-        .flatten()
-        .cloned()
-        .collect()
     }
 }
 
@@ -211,7 +167,7 @@ impl Stage {
         // `candidates:` + review queue). Known tools and languages need
         // evidence in the document (see `CompiledVocab::classify`).
         let tags = vocab.classify(
-            &parsed.all_tags(),
+            &parsed.tags,
             &MentionText::new(original_md),
             MAX_TAGS,
             MAX_CANDIDATES,
@@ -580,25 +536,6 @@ tags:
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1]["source_hash"], source_hash("body"));
         assert_eq!(lines[1]["candidates"], serde_json::json!([]));
-    }
-
-    #[test]
-    fn old_four_field_reply_is_merged_into_tags() {
-        let tmp = TempDir::new("legacy");
-        let mut stage = open(&tmp);
-        let response = r#"{"type":"Note","title":"T","description":"D",
-            "tags":["github"],"topics":["sqlite-storage"],"technologies":["Tokio"],
-            "languages":["Rust"],"filename":"legacy",
-            "new_terms":{"tags":[],"topics":["backup-strategies"],"technologies":[]}}"#;
-
-        let out = stage.ingest(response, "Tokio and cargo", &vocab()).unwrap();
-
-        let fm = frontmatter(&out);
-        assert_eq!(
-            yaml_list(&fm["tags"]),
-            ["version-control", "embedded-databases", "rust"]
-        );
-        assert_eq!(yaml_list(&fm["candidates"]), ["tokio", "backup-strategies"]);
     }
 
     #[test]
