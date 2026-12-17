@@ -16,7 +16,26 @@ Rules:
   synonym must find notes tagged with another, so group candidates that
   mean the same thing: one `add` with the others as `aliases`
   (`systemd` with alias `systemd-service`), or an `alias` to an existing
-  entry. Look for plurals, abbreviations and narrower spellings.
+  entry. Look for plurals, abbreviations and other spellings.
+- An alias is another name for the same thing: a spelling, plural,
+  abbreviation or variant name someone would type meaning the canonical
+  (`postgres`, `sqlite3`, `rauc-daemon`, `build-scripts`). A related topic,
+  feature, technique or use case is not an alias: `persistence`,
+  `service-management` and `lingering` are not aliases of `systemd`. Decide
+  such a term on its own (usually `skip`).
+- Test every alias both ways: a note about the alias is a note about the
+  canonical, and a note about the canonical is a note about the alias. A
+  narrower term fails the second half and is not an alias of the broader
+  one: `embedded-linux` is not an alias of `linux`, `async-runtime` not of
+  `concurrency`. Exception: the product name with a suffix like `-daemon`,
+  `-cli` or `-service` names the product itself (`rauc-daemon`,
+  `systemd-service`).
+- Do not alias a term that differs from the canonical only in case or
+  punctuation (`SQLite`, `Docker` for `sqlite`, `docker`): the program
+  already matches those. Do not alias a term that differs from an
+  existing alias the same way.
+- Keep alias lists short. Before aliasing a term to an entry that already
+  has several aliases, check whether it really names the same thing.
 - `add` a tag only if two or more documents use it (`term:2` or more), or
   it is a well-known named tool, language or standard (`systemd`, `ssh`,
   `json`). Any other candidate used by one document is `skip`, however
@@ -26,9 +45,9 @@ Rules:
   without suffixes like `-daemon`, `-cli`, `-tool`, `-service`, `-lib`
   (`rauc` with alias `rauc-daemon`, not `rauc-daemon`). The canonical may be
   a name no document used yet; then list the candidates as its aliases.
-- Before deciding a term on its own, check whether it is a narrower
-  spelling of another candidate or entry and `alias` it instead
-  (`automated-deployment` to `ci-cd`, `manual-boot` to `boot-order`).
+- Before deciding a term on its own, check whether it is another name for
+  a candidate or entry (see above) and `alias` it instead
+  (`continuous-integration` to `ci-cd`, `postgres` to `postgresql`).
 - Be consistent with kinds: operating systems and broad platforms
   (`linux`, `unix`, `windows`) are `topic`; data formats (`json`, `pdf`)
   are `tool` only if a specific program is meant, otherwise `topic`.
