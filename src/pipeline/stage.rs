@@ -102,7 +102,7 @@ const STATUS: &str = "draft";
 
 /// One OKF `sources` entry (§5.1). Only `resource` is required.
 #[derive(Debug, Serialize, PartialEq)]
-struct Source {
+pub(crate) struct Source {
     resource: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
@@ -114,11 +114,27 @@ struct Source {
 
 /// What we keep from a web clipper's frontmatter on the source document.
 #[derive(Debug, Default, PartialEq)]
-struct Clip {
+pub(crate) struct Clip {
     /// The article's own title; preferred over the LLM's.
-    title: Option<String>,
-    source: Option<Source>,
+    pub(crate) title: Option<String>,
+    pub(crate) source: Option<Source>,
 }
+
+/// Frontmatter keys web clippers write that have no OKF home. `retag`
+/// removes them from older notes (after [`clip_from_mapping`] has taken
+/// what it keeps).
+pub(crate) const CLIPPER_KEYS: [&str; 10] = [
+    "url",
+    "source_url",
+    "author",
+    "source",
+    "source_type",
+    "filename",
+    "date_saved",
+    "date_published",
+    "word_count",
+    "reading_time",
+];
 
 /// Read clipper metadata from a source's frontmatter YAML: `title`, `url`
 /// (or `source_url`), `author` and `date_published`. Every other key
@@ -126,9 +142,14 @@ struct Clip {
 /// LLM writes the description, and the rest has no OKF home. Values that
 /// aren't non-empty strings are ignored, and so is unparsable YAML.
 fn clip_metadata(yaml: &str) -> Clip {
-    let Ok(map) = serde_yaml::from_str::<serde_yaml::Mapping>(yaml) else {
-        return Clip::default();
-    };
+    match serde_yaml::from_str::<serde_yaml::Mapping>(yaml) {
+        Ok(map) => clip_from_mapping(&map),
+        Err(_) => Clip::default(),
+    }
+}
+
+/// [`clip_metadata`] for frontmatter that is already parsed.
+pub(crate) fn clip_from_mapping(map: &serde_yaml::Mapping) -> Clip {
     let get = |keys: &[&str]| {
         keys.iter().find_map(|k| {
             let s = map.get(*k)?.as_str()?.trim();

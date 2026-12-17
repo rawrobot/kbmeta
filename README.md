@@ -42,6 +42,36 @@ The default `run` engine is a local llama-server. Configure its endpoint in
 elsewhere (e.g. a chat UI), save it as `note.json` next to `note.md` and pass
 `--engine reply`.
 
+## Workflow
+
+kb-meta writes the metadata; `okf` (Open Knowledge Format toolkit) checks
+and maintains the bundle (`kb/` is an OKF v0.3 bundle); Obsidian (or any
+Markdown editor) is where you read and edit. One round:
+
+```sh
+kb-meta run                          # inbox/*.md -> stage/*.md, status: draft
+okf validate stage                   # format check of the new notes
+# read and fix the notes in stage/ (Obsidian)
+kb-meta mark-verified stage/         # record your review (human-reviewed)
+mv stage/*.md kb/<folder>/           # file them into the bundle
+okf index kb                         # regenerate index.md files
+okf validate kb && okf lint kb       # whole-bundle check
+```
+
+After a vocabulary review (`tag-audit`, `vocab-apply`, see
+[Vocabulary review](#vocabulary-review)), bring written notes up to date:
+
+```sh
+kb-meta retag kb && okf fmt -w kb
+```
+
+Useful okf reports: `okf trust kb` (unverified / human-reviewed / stale
+per note), `okf links kb` (broken links), `okf info kb` (summary).
+Search skips the generated `index.md` files with
+`[search] exclude = ["**/index.md"]` in `.kb-meta/config.toml`. In
+Obsidian, turn off "Use [[Wikilinks]]" so links stay plain Markdown that
+okf can follow.
+
 ## Knowledge-base layout
 
 Run commands from the knowledge-base root (the folder that holds
@@ -281,7 +311,10 @@ as `run` does (tools and languages need a mention in the body): known
 terms join `tags`, the rest stay candidates, rejected terms go. Existing
 tags are kept; known spellings become canonical. It also folds the
 `topics`, `technologies` and `languages` lists of older notes into tags
-and candidates and removes those keys. The review queue is not touched.
+and candidates and removes those keys, and turns old web clipper keys
+(`url`/`source_url`, `author`, `date_published`) into a `sources` entry,
+dropping the rest (`source`, `filename`, `word_count`...). The review
+queue is not touched.
 
 ## Agents
 

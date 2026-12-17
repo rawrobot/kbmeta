@@ -11,11 +11,15 @@
 //!   reply ([`CompiledVocab::classify`], evidence from the body, no caps):
 //!   known terms join `tags`, the rest become `x-candidates`. Terms already
 //!   in `tags` and rejected terms are dropped.
+//! - Web clipper keys (`url`/`source_url`, `author`, `date_published`)
+//!   become an OKF `sources` entry, as `run` makes for new notes, unless
+//!   the note already has `sources`. Clipper keys with no OKF home
+//!   ([`CLIPPER_KEYS`]: `source`, `filename`, `word_count`...) are removed.
 //!
 //! The review queue is not touched. A second run changes nothing.
 
 use crate::pipeline::collect_markdown;
-use crate::pipeline::stage::split_frontmatter;
+use crate::pipeline::stage::{CLIPPER_KEYS, clip_from_mapping, split_frontmatter};
 use crate::vocab::mention::MentionText;
 use crate::vocab::{CompiledVocab, VocabFile, tag_slug};
 use anyhow::{Context, Result, bail};
@@ -155,10 +159,31 @@ fn retag_header(header: &Mapping, vocab: &CompiledVocab, body: &MentionText) -> 
     let as_list =
         |v: &[String]| Value::Sequence(v.iter().map(|s| Value::from(s.as_str())).collect());
 
+    // Clipper keys: url + author become `sources` (unless the note has
+    // one), placed after `verified`, else `generated`, else where the
+    // first clipper key was. All clipper keys are removed.
+    let mut sources = match header.contains_key("sources") {
+        true => None,
+        false => clip_from_mapping(header)
+            .source
+            .map(|s| serde_yaml::to_value([s]).expect("a source serializes")),
+    };
+    let sources_after = ["verified", "generated"]
+        .into_iter()
+        .find(|k| header.contains_key(*k));
+
     let mut out = Mapping::new();
     let mut candidates_done = false;
     for (key, value) in header {
         let name = key.as_str().unwrap_or_default();
+        if CLIPPER_KEYS.contains(&name) {
+            if sources_after.is_none()
+                && let Some(s) = sources.take()
+            {
+                out.insert("sources".into(), s);
+            }
+            continue;
+        }
         if TERM_KEYS.contains(&name) {
             if !candidates_done && !candidates.is_empty() {
                 out.insert("x-candidates".into(), as_list(&candidates));
@@ -173,6 +198,11 @@ fn retag_header(header: &Mapping, vocab: &CompiledVocab, body: &MentionText) -> 
         out.insert(key.clone(), value.clone());
         if !had_tags && !tags.is_empty() && tags_after == Some(name) {
             out.insert("tags".into(), as_list(&tags));
+        }
+        if sources_after == Some(name)
+            && let Some(s) = sources.take()
+        {
+            out.insert("sources".into(), s);
         }
     }
     if !had_tags && !tags.is_empty() && tags_after.is_none() {
@@ -275,6 +305,44 @@ rejected:
         let out = retag_header(&h, &vocab(), &MentionText::new(""));
         assert_eq!(keys(&out), ["title", "description", "tags", "status"]);
         assert_eq!(strings(out.get("tags")), ["version-control"]);
+    }
+
+    #[test]
+    fn clipper_keys_become_sources_after_generated_and_go_away() {
+        let h = header(
+            "title: T\nurl: https://a.b\nauthor: Arham Ali\nsource: Medium\n\
+             filename: x.md\nword_count: '9'\ngenerated:\n  by: p\n  at: t\nx-source_hash: h\n",
+        );
+        let out = retag_header(&h, &vocab(), &MentionText::new(""));
+        assert_eq!(
+            keys(&out),
+            ["title", "generated", "sources", "x-source_hash"]
+        );
+        assert_eq!(out["sources"][0]["resource"], "https://a.b");
+        assert_eq!(out["sources"][0]["title"], "T");
+        assert_eq!(out["sources"][0]["author"], "human:arham-ali");
+    }
+
+    #[test]
+    fn sources_go_where_clipper_keys_were_without_generated() {
+        let h = header("title: T\nsource_url: https://a.b\nstatus: draft\n");
+        let out = retag_header(&h, &vocab(), &MentionText::new(""));
+        assert_eq!(keys(&out), ["title", "sources", "status"]);
+    }
+
+    #[test]
+    fn existing_sources_kept_clipper_keys_still_dropped() {
+        let h = header("title: T\nsources:\n- resource: r\nurl: https://other\nauthor: A\n");
+        let out = retag_header(&h, &vocab(), &MentionText::new(""));
+        assert_eq!(keys(&out), ["title", "sources"]);
+        assert_eq!(out["sources"][0]["resource"], "r");
+        // Author without url: nothing to attach it to, dropped.
+        let out = retag_header(
+            &header("title: T\nauthor: A\n"),
+            &vocab(),
+            &MentionText::new(""),
+        );
+        assert_eq!(keys(&out), ["title"]);
     }
 
     #[test]
