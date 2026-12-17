@@ -4,3 +4,4 @@
 /.kb-meta/pipeline/dumps
 /.kb-meta/vocab/backups
 /.rtk
+/.kb-meta/vocab/new_terms.jsonl
