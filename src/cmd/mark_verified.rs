@@ -131,15 +131,15 @@ fn mark(path: &Path, by: &str, at: &str) -> Result<Outcome> {
     };
 
     let new_fm = match header.get("verified") {
-        // Common case: append the key as text so the rest of the
+        // Common case: insert the key as text so the rest of the
         // frontmatter keeps its exact formatting.
         None => {
-            let sep = if fm.is_empty() || fm.ends_with('\n') {
-                ""
-            } else {
-                "\n"
-            };
-            format!("{fm}{sep}verified:\n- by: {}\n  at: {at}\n", quote(by))
+            let block = format!("verified:\n- by: {}\n  at: {at}\n", quote(by));
+            match verified_insert_at(fm) {
+                Some(i) => format!("{}{block}{}", &fm[..i], &fm[i..]),
+                None if fm.is_empty() || fm.ends_with('\n') => format!("{fm}{block}"),
+                None => format!("{fm}\n{block}"),
+            }
         }
         Some(existing) => {
             let mut events = match existing {
@@ -159,6 +159,20 @@ fn mark(path: &Path, by: &str, at: &str) -> Result<Outcome> {
     };
     fs::write(path, format!("---\n{new_fm}---\n{body}")).context("cannot write")?;
     Ok(Outcome::Marked)
+}
+
+/// Byte offset of the first top-level key that OKF orders after `verified`
+/// (`sources`, or an `x-` extension key), so the inserted key lands in
+/// canonical order (`okf lint` L2). `None`: append at the end.
+fn verified_insert_at(fm: &str) -> Option<usize> {
+    let mut offset = 0;
+    for line in fm.split_inclusive('\n') {
+        if line.starts_with("sources:") || line.starts_with("x-") {
+            return Some(offset);
+        }
+        offset += line.len();
+    }
+    None
 }
 
 /// An event by `by` that is not older than `generated.at` (a review of the
@@ -214,6 +228,23 @@ mod tests {
             "- shell\nverified:\n- by: human:alice\n  at: 2026-12-14T10:00:00Z\n---",
         );
         assert_eq!(text, want);
+    }
+
+    #[test]
+    fn inserts_before_sources_and_extension_keys() {
+        let tmp = TempDir::new("mv-order");
+        let tail = "sources:\n- resource: https://a.b\nx-source_hash: h\n---";
+        let note = NOTE.replace("- shell\n---", &format!("- shell\n{tail}"));
+        let p = tmp.write("a.md", &note);
+        run(vec![p.clone()], "2026-12-14T10:00:00Z").0.unwrap();
+        let want = note.replace(
+            "- shell\nsources:",
+            "- shell\nverified:\n- by: human:alice\n  at: 2026-12-14T10:00:00Z\nsources:",
+        );
+        assert_eq!(fs::read_to_string(p).unwrap(), want);
+        // Extension key only: goes before it.
+        assert_eq!(verified_insert_at("type: Note\nx-a: 1\n"), Some(11));
+        assert_eq!(verified_insert_at("type: Note\n"), None);
     }
 
     #[test]

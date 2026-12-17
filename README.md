@@ -133,8 +133,9 @@ verified:
 ```
 
 The reviewer defaults to `human:<git user.name>`, else `human:$USER`; a bare
-`--by` name means `human:<name>`. Only the `verified` key is added; the rest
-of the note is untouched. A note already verified by the same reviewer
+`--by` name means `human:<name>`. Only the `verified` key is added (before
+`sources` and `x-` keys, OKF canonical order); the rest of the note is
+untouched. A note already verified by the same reviewer
 since `generated.at` is skipped.
 
 ## Commands
