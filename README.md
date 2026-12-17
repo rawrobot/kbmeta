@@ -148,6 +148,7 @@ since `generated.at` is skipped.
 | `search` | find notes by metadata |
 | `tag-audit` | build a request asking a strong LLM to review the candidates |
 | `vocab-apply` | apply that LLM's reply to `vocab.yaml` |
+| `retag` | re-sort notes' candidates (and legacy term lists) against the vocabulary |
 | `mark-verified` | record your review of notes as an OKF `verified` event |
 
 `kb-meta <command> --help` lists every flag. Most flags have a
@@ -267,6 +268,20 @@ The reply is one command per line:
 If any line is invalid, nothing is written. Rejected terms never become
 candidates again. `vocab-apply` rewrites `vocab.yaml`, so comments other
 than the header are lost.
+
+Notes already written keep their old candidates until you retag them:
+
+```
+kb-meta retag kb --dry-run
+kb-meta retag kb && okf fmt -w kb   # okf fmt restores OKF's YAML style
+```
+
+`retag` sorts each note's `x-candidates` against the current vocabulary,
+as `run` does (tools and languages need a mention in the body): known
+terms join `tags`, the rest stay candidates, rejected terms go. Existing
+tags are kept; known spellings become canonical. It also folds the
+`topics`, `technologies` and `languages` lists of older notes into tags
+and candidates and removes those keys. The review queue is not touched.
 
 ## Agents
 

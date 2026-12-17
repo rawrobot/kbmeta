@@ -5,6 +5,7 @@
 mod config;
 mod init;
 mod mark_verified;
+mod retag;
 mod run;
 mod search;
 mod tag_audit;
@@ -13,6 +14,7 @@ mod vocab_apply;
 pub use config::ShowConfig;
 pub use init::Init;
 pub use mark_verified::MarkVerified;
+pub use retag::Retag;
 pub use run::Run;
 pub use search::Search;
 pub use tag_audit::TagAudit;
@@ -44,6 +46,10 @@ pub enum Command {
     /// vocabulary; nothing is written if any line is invalid
     VocabApply(VocabApply),
 
+    /// Sort notes' candidates (and legacy topics/technologies/languages)
+    /// against the current vocabulary: known terms become tags
+    Retag(Retag),
+
     /// Record that you reviewed notes: append an OKF `verified` event
     /// (`by: human:<name>`, `at: now`) to each note's frontmatter
     MarkVerified(MarkVerified),
@@ -64,6 +70,7 @@ impl Command {
             Command::Search(cmd) => cmd.run(vocab, cfg),
             Command::TagAudit(cmd) => cmd.run(vocab, cfg),
             Command::VocabApply(cmd) => cmd.run(vocab, vocab_path, cfg),
+            Command::Retag(cmd) => cmd.run(vocab),
             Command::MarkVerified(cmd) => cmd.run(cfg),
             Command::Config(cmd) => cmd.run(cfg),
         }

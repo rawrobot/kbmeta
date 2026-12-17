@@ -61,6 +61,7 @@ mod tests {
     fn every_subcommand_parses() {
         for args in [
             &["kb-meta", "vocab-apply", "reply.yaml", "--dry-run"][..],
+            &["kb-meta", "retag", "kb", "--dry-run"][..],
             &["kb-meta", "run", "--engine", "reply"],
             &["kb-meta", "mark-verified", "kb", "--by", "human:alice"],
             &[
