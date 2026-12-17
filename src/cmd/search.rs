@@ -1,7 +1,7 @@
 //! `search`: find notes by metadata, e.g. `kb-meta search "+shell linux -windows" ~/kb`.
 
 use crate::config::ConfigFile;
-use crate::search::{Query, search_excluding};
+use crate::search::{Exclude, Query, search_excluding};
 use crate::vocab::VocabFile;
 use anyhow::{Result, bail};
 use clap::Args;
@@ -19,17 +19,17 @@ pub struct Search {
     /// Synonyms from the vocabulary work: `bash` finds `shell`.
     query: String,
 
-    /// Folders to search recursively [default: kb; [search].exclude is always applied]
+    /// Folders to search recursively [default: kb; [search].exclude globs always apply]
     dirs: Vec<PathBuf>,
 }
 
 impl Search {
-    pub fn run(self, vocab: VocabFile, _cfg: &ConfigFile) -> Result<()> {
-        self.execute(&vocab, &_cfg.search.exclude, &mut io::stdout())
+    pub fn run(self, vocab: VocabFile, cfg: &ConfigFile) -> Result<()> {
+        self.execute(&vocab, &cfg.search_exclude()?, &mut io::stdout())
     }
 
     /// Print one line per hit, `path — title  [tags]`, then a count line.
-    fn execute(self, vocab: &VocabFile, excluded: &[PathBuf], out: &mut dyn Write) -> Result<()> {
+    fn execute(self, vocab: &VocabFile, exclude: &Exclude, out: &mut dyn Write) -> Result<()> {
         let compiled = vocab.compile();
         let query = Query::parse(&self.query, &compiled);
         if query.is_empty() {
@@ -47,7 +47,7 @@ impl Search {
                 missing.display()
             );
         }
-        let result = search_excluding(&query, &dirs, excluded, &compiled);
+        let result = search_excluding(&query, &dirs, exclude, &compiled);
         let total = query.optional.len();
         for hit in &result.hits {
             let title = hit.title.as_deref().unwrap_or("(no title)");
@@ -99,7 +99,7 @@ mod tests {
             dirs: vec![tmp.path().into()],
         };
         let mut out = Vec::new();
-        cmd.execute(&vocab, &[], &mut out).unwrap();
+        cmd.execute(&vocab, &Exclude::default(), &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.starts_with("1/1  2  "), "{out}");
         assert!(out.contains("n.md — Note  [tag:shell title:note]"), "{out}");
@@ -114,7 +114,7 @@ mod tests {
             dirs: vec![tmp.path().into(), "+tag:systemd".into()],
         };
         let err = cmd
-            .execute(&VocabFile::default(), &[], &mut Vec::new())
+            .execute(&VocabFile::default(), &Exclude::default(), &mut Vec::new())
             .unwrap_err()
             .to_string();
         assert!(err.contains("+tag:systemd"), "{err}");
@@ -128,7 +128,7 @@ mod tests {
             dirs: vec![],
         };
         assert!(
-            cmd.execute(&VocabFile::default(), &[], &mut Vec::new())
+            cmd.execute(&VocabFile::default(), &Exclude::default(), &mut Vec::new())
                 .is_err()
         );
     }

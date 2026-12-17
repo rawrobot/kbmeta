@@ -13,6 +13,8 @@
 
 use crate::pipeline::stage::split_frontmatter;
 use crate::vocab::{CompiledVocab, tag_slug};
+use anyhow::Context;
+use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
@@ -289,25 +291,76 @@ pub struct SearchResult {
     pub invalid_frontmatter: usize,
 }
 
-/// Search every `*.md` with YAML frontmatter under `roots` (recursively,
-/// hidden folders skipped). Kept as the no-exclusions convenience function.
-pub fn search(query: &Query, roots: &[PathBuf], vocab: &CompiledVocab) -> SearchResult {
-    search_excluding(query, roots, &[], vocab)
+/// `[search].exclude`: glob patterns for files and folders search skips.
+///
+/// A relative pattern is matched against the path relative to the KB root
+/// (`**/index.md`, `kb/private`); an absolute one against the absolute path.
+/// `*` stays within one path segment, `**` crosses any number. A matching
+/// folder is skipped with everything under it.
+#[derive(Debug)]
+pub struct Exclude {
+    root: PathBuf,
+    set: GlobSet,
 }
 
-/// Search recursively while omitting any paths in `excluded` and their
-/// descendants. Matching files are deduplicated across overlapping roots.
+impl Default for Exclude {
+    fn default() -> Self {
+        Self {
+            root: PathBuf::new(),
+            set: GlobSet::empty(),
+        }
+    }
+}
+
+impl Exclude {
+    /// Compile `patterns`; an invalid glob is an error naming it.
+    pub fn new(root: &Path, patterns: &[String]) -> anyhow::Result<Self> {
+        let mut builder = GlobSetBuilder::new();
+        for pattern in patterns {
+            let glob = GlobBuilder::new(pattern.trim_end_matches('/'))
+                .literal_separator(true)
+                .build()
+                .with_context(|| format!("invalid [search].exclude pattern {pattern:?}"))?;
+            builder.add(glob);
+        }
+        Ok(Self {
+            root: fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()),
+            set: builder.build()?,
+        })
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        if self.set.is_empty() {
+            return false;
+        }
+        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.set.is_match(&path)
+            || path
+                .strip_prefix(&self.root)
+                .is_ok_and(|rel| self.set.is_match(rel))
+    }
+}
+
+/// Search every `*.md` with YAML frontmatter under `roots` (recursively,
+/// hidden folders skipped), with no exclusions.
+#[cfg(test)]
+pub fn search(query: &Query, roots: &[PathBuf], vocab: &CompiledVocab) -> SearchResult {
+    search_excluding(query, roots, &Exclude::default(), vocab)
+}
+
+/// Search recursively, skipping whatever `exclude` matches. Matching files
+/// are deduplicated across overlapping roots.
 pub fn search_excluding(
     query: &Query,
     roots: &[PathBuf],
-    excluded: &[PathBuf],
+    exclude: &Exclude,
     vocab: &CompiledVocab,
 ) -> SearchResult {
     let mut result = SearchResult::default();
     let mut seen = BTreeSet::new();
     for root in roots {
         let walker = WalkDir::new(root).into_iter().filter_entry(|e| {
-            (e.depth() == 0 || !is_hidden(e.path())) && !is_excluded(e.path(), excluded)
+            (e.depth() == 0 || !is_hidden(e.path())) && !exclude.matches(e.path())
         });
         for entry in walker.filter_map(Result::ok) {
             let path = entry.path();
@@ -371,14 +424,6 @@ pub fn search_excluding(
             .then_with(|| a.path.cmp(&b.path))
     });
     result
-}
-
-fn is_excluded(path: &Path, excluded: &[PathBuf]) -> bool {
-    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    excluded.iter().any(|excluded| {
-        let excluded = fs::canonicalize(excluded).unwrap_or_else(|_| excluded.clone());
-        path.starts_with(excluded)
-    })
 }
 
 /// `.git`, `.obsidian`, ... (but not `.` or `..` given as a root).
@@ -642,5 +687,57 @@ mod tests {
         );
         assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
         assert_eq!(r.hits[0].tags, ["linux", "notes", "shell"]);
+    }
+
+    #[test]
+    fn exclude_globs_skip_files_and_folders() {
+        let tmp = TempDir::new("search-exclude");
+        for rel in [
+            "index.md",
+            "kb/index.md",
+            "kb/linux/index.md",
+            "kb/linux/shell.md",
+            "kb/private/secret.md",
+            "kb/notes-index.md",
+        ] {
+            note(&tmp, rel, "title: Shell\ntags: [shell]");
+        }
+        let v = vocab();
+        let patterns = ["**/index.md".to_string(), "kb/private/".to_string()];
+        let exclude = Exclude::new(tmp.path(), &patterns).unwrap();
+        let r = search_excluding(
+            &Query::parse("shell", &v),
+            &[tmp.path().into()],
+            &exclude,
+            &v,
+        );
+        assert_eq!(names(&r, &tmp), ["kb/linux/shell.md", "kb/notes-index.md"]);
+        assert_eq!(r.scanned, 2);
+    }
+
+    #[test]
+    fn exclude_applies_to_folders_given_relative_to_elsewhere() {
+        let tmp = TempDir::new("search-exclude-sub");
+        note(&tmp, "kb/a/index.md", "title: Shell\ntags: [shell]");
+        note(&tmp, "kb/a/b.md", "title: Shell\ntags: [shell]");
+        let v = vocab();
+        let exclude = Exclude::new(tmp.path(), &["kb/*/index.md".to_string()]).unwrap();
+        // Search starts below the root: patterns still count from the root.
+        let r = search_excluding(
+            &Query::parse("shell", &v),
+            &[tmp.path().join("kb/a")],
+            &exclude,
+            &v,
+        );
+        assert_eq!(r.hits.len(), 1, "{:?}", r.hits);
+        assert!(r.hits[0].path.ends_with("b.md"));
+    }
+
+    #[test]
+    fn invalid_exclude_glob_is_an_error_naming_it() {
+        let err = Exclude::new(Path::new("/kb"), &["kb/[x".to_string()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("kb/[x"), "{err}");
     }
 }

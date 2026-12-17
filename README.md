@@ -160,13 +160,16 @@ required and excluded tag filters. Overlapping folder arguments do not
 duplicate results. Unreadable files and files with missing or invalid
 frontmatter are reported in a skipped-file summary.
 
-Folders listed under `[search].exclude` in `config.toml` are excluded from
-every search, including when folders are passed on the command line. Relative
-exclusions are resolved against the knowledge-base root:
+`[search].exclude` in `config.toml` lists glob patterns for files and folders
+skipped by every search, including when folders are passed on the command
+line. Relative patterns are matched against the path from the knowledge-base
+root; `*` stays within one folder, `**` crosses any number, and an excluded
+folder is skipped with everything under it. An invalid pattern is reported
+when the config loads.
 
 ```toml
 [search]
-exclude = ["kb/private", "archive"]
+exclude = ["**/index.md", "kb/private", "archive"]
 ```
 
 | term | meaning |

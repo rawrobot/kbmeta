@@ -21,6 +21,7 @@
 //! The API key is never stored here: `[llm] api_key_env` names the
 //! environment variable that holds it.
 
+use crate::search::Exclude;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -132,12 +133,13 @@ pub struct TagAuditSection {
     pub output: Option<PathBuf>,
 }
 
-/// `[search]`: directories to omit from recursive searches.
+/// `[search]`: what recursive searches skip.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SearchSection {
+    /// Glob patterns, relative ones against the KB root (see [`Exclude`]).
     #[serde(default)]
-    pub exclude: Vec<PathBuf>,
+    pub exclude: Vec<String>,
 }
 
 impl ConfigFile {
@@ -192,12 +194,13 @@ impl ConfigFile {
                 *slot = root.join(&*slot);
             }
         }
-        for path in &mut cfg.search.exclude {
-            if path.is_relative() {
-                *path = root.join(&*path);
-            }
-        }
+        cfg.search_exclude()?; // report a bad glob at load time
         Ok(cfg)
+    }
+
+    /// `[search].exclude` compiled against the KB root.
+    pub fn search_exclude(&self) -> Result<Exclude> {
+        Exclude::new(&self.root, &self.search.exclude)
     }
 
     /// A root-relative path such as a built-in default, resolved against the
@@ -479,7 +482,7 @@ impl ConfigFile {
                 None,
                 Some(text(&self.search.exclude)),
                 Some("[]".into()),
-                "directories omitted by recursive search (relative to KB root)",
+                "glob patterns search skips (relative to KB root), e.g. \"**/index.md\"",
             ),
         ]
     }
@@ -642,6 +645,14 @@ tech = "t.md"
         dir.write(".kb-meta/config.toml", "[llm]\nendpont = 1\n");
         let err = format!("{:#}", ConfigFile::load(dir.path()).unwrap_err());
         assert!(err.contains("config.toml"), "{err}");
+    }
+
+    #[test]
+    fn bad_search_exclude_glob_fails_at_load() {
+        let err = ConfigFile::parse("[search]\nexclude = [\"a/[b\"]\n", Path::new("/kb"))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("a/[b"), "{err}");
     }
 
     #[test]
