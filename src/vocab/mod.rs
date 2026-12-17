@@ -183,7 +183,7 @@ impl VocabFile {
                 if !e.aliases.is_empty() {
                     let list: Vec<String> =
                         e.aliases.iter().map(|a| yaml_scalar(a, true)).collect();
-                    out.push_str(&format!("    aliases: [{}]\n", list.join(", ")));
+                    out.push_str(&wrap_flow_list("    aliases: [", &list));
                 }
             }
         }
@@ -226,6 +226,36 @@ const HEADER: &str = "\
 # `rejected` terms never become candidates again (set by vocab-apply).
 # This file is rewritten by vocab-apply: comments other than this are lost.
 ";
+
+/// Width a rendered line is wrapped at (a single long item may exceed it).
+const WRAP_WIDTH: usize = 80;
+
+/// A flow sequence `prefix item, item, ...]\n`, wrapped before an item that
+/// would pass [`WRAP_WIDTH`]; continuation lines are indented six spaces,
+/// deeper than the mapping key, as YAML requires inside a flow collection.
+fn wrap_flow_list(prefix: &str, items: &[String]) -> String {
+    const INDENT: &str = "      ";
+    let mut out = String::from(prefix);
+    let mut line_len = prefix.len();
+    for (i, item) in items.iter().enumerate() {
+        let tail = if i + 1 == items.len() { "]" } else { "," };
+        if i > 0 {
+            if line_len + 1 + item.len() + tail.len() > WRAP_WIDTH {
+                out.push('\n');
+                out.push_str(INDENT);
+                line_len = INDENT.len();
+            } else {
+                out.push(' ');
+                line_len += 1;
+            }
+        }
+        out.push_str(item);
+        out.push_str(tail);
+        line_len += item.len() + tail.len();
+    }
+    out.push('\n');
+    out
+}
 
 /// One YAML scalar, quoted by serde_yaml when plain style would change its
 /// meaning (`yes`, `1`, `a: b`, `# x`). Inside a flow collection (`flow`)
@@ -768,6 +798,21 @@ tags:
             rejected: vec![rejected("catch-unwind"), rejected("component")],
         };
         let text = v.render();
+        let back: VocabFile = serde_yaml::from_str(&text).unwrap();
+        assert_eq!(back, v, "{text}");
+    }
+
+    #[test]
+    fn render_wraps_long_alias_lists() {
+        let aliases: Vec<String> = (0..20).map(|i| format!("systemd-alias-{i}")).collect();
+        let refs: Vec<&str> = aliases.iter().map(String::as_str).collect();
+        let v = VocabFile {
+            tags: vec![entry("systemd", Some(Kind::Tool), &refs)],
+            rejected: vec![],
+        };
+        let text = v.render();
+        assert!(text.lines().all(|l| l.len() <= WRAP_WIDTH), "{text}");
+        assert!(text.contains("\n      systemd-alias-"), "{text}");
         let back: VocabFile = serde_yaml::from_str(&text).unwrap();
         assert_eq!(back, v, "{text}");
     }
