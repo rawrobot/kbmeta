@@ -4,6 +4,7 @@
 
 mod config;
 mod init;
+mod mark_verified;
 mod run;
 mod search;
 mod tag_audit;
@@ -11,6 +12,7 @@ mod vocab_apply;
 
 pub use config::ShowConfig;
 pub use init::Init;
+pub use mark_verified::MarkVerified;
 pub use run::Run;
 pub use search::Search;
 pub use tag_audit::TagAudit;
@@ -42,6 +44,10 @@ pub enum Command {
     /// vocabulary; nothing is written if any line is invalid
     VocabApply(VocabApply),
 
+    /// Record that you reviewed notes: append an OKF `verified` event
+    /// (`by: human:<name>`, `at: now`) to each note's frontmatter
+    MarkVerified(MarkVerified),
+
     /// Print the effective settings (.kb-meta/config.toml, env vars, defaults)
     Config(ShowConfig),
 }
@@ -58,6 +64,7 @@ impl Command {
             Command::Search(cmd) => cmd.run(vocab, cfg),
             Command::TagAudit(cmd) => cmd.run(vocab, cfg),
             Command::VocabApply(cmd) => cmd.run(vocab, vocab_path, cfg),
+            Command::MarkVerified(cmd) => cmd.run(cfg),
             Command::Config(cmd) => cmd.run(cfg),
         }
     }

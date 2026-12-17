@@ -102,6 +102,27 @@ tags:
     aliases: [sh, shell, zsh]
 ```
 
+`generated` and `verified` follow OKF v0.2 (§5.2). `run` records the
+pipeline as `process:kb-meta`. After you have read and checked notes,
+`mark-verified` appends a review event, which raises their OKF trust tier
+from `unverified` to `human-reviewed`:
+
+```sh
+kb-meta mark-verified stage/            # every note under stage/
+kb-meta mark-verified kb/a.md --by alice
+```
+
+```yaml
+verified:
+- by: human:alice
+  at: 2026-12-14T10:00:00Z
+```
+
+The reviewer defaults to `human:<git user.name>`, else `human:$USER`; a bare
+`--by` name means `human:<name>`. Only the `verified` key is added; the rest
+of the note is untouched. A note already verified by the same reviewer
+since `generated.at` is skipped.
+
 ## Commands
 
 | command | does |
@@ -112,6 +133,7 @@ tags:
 | `search` | find notes by metadata |
 | `tag-audit` | build a request asking a strong LLM to review the candidates |
 | `vocab-apply` | apply that LLM's reply to `vocab.yaml` |
+| `mark-verified` | record your review of notes as an OKF `verified` event |
 
 `kb-meta <command> --help` lists every flag. Most flags have a
 `config.toml` key and a default, shown in the help.

@@ -62,6 +62,7 @@ mod tests {
         for args in [
             &["kb-meta", "vocab-apply", "reply.yaml", "--dry-run"][..],
             &["kb-meta", "run", "--engine", "reply"],
+            &["kb-meta", "mark-verified", "kb", "--by", "human:alice"],
             &[
                 "kb-meta",
                 "run",
