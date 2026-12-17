@@ -1,5 +1,7 @@
 //! Reading the review queue `new_terms.jsonl`.
 
+use crate::pipeline::collect_markdown;
+use crate::pipeline::stage::split_frontmatter;
 use crate::vocab::{CompiledVocab, tag_slug};
 use anyhow::{Context, Result};
 use serde::Deserialize;
@@ -138,7 +140,7 @@ impl ReviewQueue {
             let entry = serde_json::from_str::<RawLine>(line)
                 .ok()
                 .and_then(|raw| raw.into_entry(i + 1));
-            let Some(mut entry) = entry else {
+            let Some(entry) = entry else {
                 queue.bad_lines.push(i + 1);
                 continue;
             };
@@ -146,13 +148,68 @@ impl ReviewQueue {
                 queue.entries.remove(pos);
                 queue.superseded += 1;
             }
+            queue.entries.push(entry);
+        }
+        queue.drop_settled(vocab);
+        queue
+    }
+
+    /// Build the queue from the notes under `dir` instead of the queue file
+    /// (`tag-audit --from`). Each note with frontmatter is one document;
+    /// its terms are `x-candidates` (or legacy `candidates`) plus the `tags`
+    /// the vocabulary does not know, so free-form tags get reviewed too.
+    /// `lines` counts the notes read. Notes without (valid) frontmatter are
+    /// skipped.
+    pub fn from_notes(dir: &Path, vocab: &CompiledVocab) -> Self {
+        let mut queue = Self::default();
+        for path in collect_markdown(dir, &[]) {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Some(header) = split_frontmatter(&text)
+                .and_then(|(fm, _)| serde_yaml::from_str::<serde_yaml::Mapping>(fm).ok())
+            else {
+                continue;
+            };
+            queue.lines += 1;
+            let text_of = |key: &str| header.get(key).and_then(|v| v.as_str()).map(str::to_string);
+            let mut candidates: Vec<String> = Vec::new();
+            for key in ["x-candidates", "candidates", "tags"] {
+                let Some(serde_yaml::Value::Sequence(items)) = header.get(key) else {
+                    continue;
+                };
+                for slug in items.iter().filter_map(|v| v.as_str()).map(tag_slug) {
+                    if !slug.is_empty() && !candidates.contains(&slug) {
+                        candidates.push(slug);
+                    }
+                }
+            }
+            let note = path
+                .strip_prefix(dir)
+                .unwrap_or(&path)
+                .display()
+                .to_string();
+            queue.entries.push(QueueEntry {
+                key: text_of("x-source_hash").unwrap_or_else(|| note.clone()),
+                note,
+                title: one_line(text_of("title")),
+                description: one_line(text_of("description")),
+                candidates,
+            });
+        }
+        queue.drop_settled(vocab);
+        queue
+    }
+
+    /// Drop candidates the vocabulary knows or rejects by now, then
+    /// documents left with nothing to review.
+    fn drop_settled(&mut self, vocab: &CompiledVocab) {
+        for entry in &mut self.entries {
             entry
                 .candidates
                 .retain(|t| !vocab.knows(t) && !vocab.is_rejected(t));
-            queue.entries.push(entry);
         }
-        queue.entries.retain(|e| !e.candidates.is_empty());
-        queue
+        self.entries.retain(|e| !e.candidates.is_empty());
     }
 }
 

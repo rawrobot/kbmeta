@@ -58,11 +58,15 @@ okf index kb                         # regenerate index.md files
 okf validate kb && okf lint kb       # whole-bundle check
 ```
 
-After a vocabulary review (`tag-audit`, `vocab-apply`, see
-[Vocabulary review](#vocabulary-review)), bring written notes up to date:
+To normalize the tags of the whole bundle (see
+[Vocabulary review](#vocabulary-review)), repeat until the review has
+little left to say:
 
 ```sh
-kb-meta retag kb && okf fmt -w kb
+kb-meta tag-audit --from kb          # request from the notes themselves
+# paste .kb-meta/vocab/tag_audit_request.md into a strong LLM, save reply.yaml
+kb-meta vocab-apply reply.yaml
+kb-meta retag kb && okf fmt -w kb    # apply the new vocabulary to the notes
 ```
 
 Useful okf reports: `okf trust kb` (unverified / human-reviewed / stale
@@ -286,6 +290,11 @@ kb-meta vocab-apply reply.yaml --dry-run
 kb-meta vocab-apply reply.yaml
 ```
 
+`tag-audit --from kb` reads the notes instead of the queue: each note's
+`x-candidates` plus the tags the vocabulary does not know (free-form tags
+from older notes), so they get reviewed too. Terms the vocabulary already
+knows or rejects are left out, so each round is shorter than the last.
+
 The reply is one command per line:
 
 ```yaml
@@ -308,8 +317,11 @@ kb-meta retag kb && okf fmt -w kb   # okf fmt restores OKF's YAML style
 
 `retag` sorts each note's `x-candidates` against the current vocabulary,
 as `run` does (tools and languages need a mention in the body): known
-terms join `tags`, the rest stay candidates, rejected terms go. Existing
-tags are kept; known spellings become canonical. It also folds the
+terms join `tags`, the rest stay candidates, rejected terms go. `tags`
+end up holding vocabulary terms only: known spellings become canonical,
+unknown tags become candidates (search still finds them). So run the
+review rounds (`tag-audit --from kb`) before the first `retag` of an old
+bundle, or its free-form tags all turn into candidates. It also folds the
 `topics`, `technologies` and `languages` lists of older notes into tags
 and candidates and removes those keys, and turns old web clipper keys
 (`url`/`source_url`, `author`, `date_published`) into a `sources` entry,

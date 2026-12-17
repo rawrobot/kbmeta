@@ -6,7 +6,7 @@ use crate::vocab::VocabFile;
 use crate::vocab::tag_audit::queue::ReviewQueue;
 use crate::vocab::tag_audit::request::ReviewRequest;
 use crate::vocab::tag_audit::table::CandidateTable;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use std::fs;
 use std::io::{self, Write};
@@ -17,6 +17,11 @@ pub struct TagAudit {
     /// Review queue to read [config: paths.queue; default: .kb-meta/vocab/new_terms.jsonl]
     #[arg(long)]
     queue: Option<PathBuf>,
+
+    /// Review the notes under this folder instead of the queue: their
+    /// `x-candidates` and the tags the vocabulary does not know
+    #[arg(long, conflicts_with = "queue")]
+    from: Option<PathBuf>,
 
     /// Character budget for the whole request; 0 = unlimited
     /// [config: tag_audit.max_chars; default: 30000]
@@ -70,7 +75,12 @@ impl TagAudit {
             cfg.at(defaults::TAG_AUDIT_OUTPUT),
         );
 
-        let queue = ReviewQueue::load(&queue_path, &vocab.compile())?;
+        let compiled = vocab.compile();
+        let (queue, unit) = match &self.from {
+            Some(dir) if !dir.is_dir() => bail!("--from {:?} is not a folder", dir),
+            Some(dir) => (ReviewQueue::from_notes(dir, &compiled), "notes"),
+            None => (ReviewQueue::load(&queue_path, &compiled)?, "queue lines"),
+        };
         let table = CandidateTable::build(&queue, vocab);
         if table.rows.is_empty() {
             writeln!(log, "Nothing to review.")?;
@@ -90,7 +100,11 @@ impl TagAudit {
                 .with_context(|| format!("Failed to write {:?}", output))?;
             writeln!(log, "Request written to {}", output.display())?;
         }
-        writeln!(log, "{}", stats_line(&queue, &table, &request, max_chars))?;
+        writeln!(
+            log,
+            "{}",
+            stats_line(&queue, unit, &table, &request, max_chars)
+        )?;
         if request.over_budget {
             writeln!(
                 log,
@@ -105,6 +119,7 @@ impl TagAudit {
 /// `[TAG-AUDIT] 7 queue lines, 6 documents, 42 terms, 28.1k/30k chars, ...`
 fn stats_line(
     queue: &ReviewQueue,
+    unit: &str,
     table: &CandidateTable,
     request: &ReviewRequest,
     max_chars: usize,
@@ -116,7 +131,7 @@ fn stats_line(
         format!("{}k", kilo(max_chars))
     };
     let mut line = format!(
-        "[TAG-AUDIT] {} queue lines, {} documents, {} terms, {}k/{} chars, {} omitted, {} superseded line(s)",
+        "[TAG-AUDIT] {} {unit}, {} documents, {} terms, {}k/{} chars, {} omitted, {} superseded line(s)",
         queue.lines,
         table.documents.len(),
         request.rows_total,
@@ -151,6 +166,7 @@ mod tests {
     fn cmd(tmp: &TempDir, dump: bool) -> TagAudit {
         TagAudit {
             queue: Some(tmp.write("q.jsonl", &format!("{LINE}\n"))),
+            from: None,
             max_chars: None,
             prompt: Some(tmp.write("rules.md", "# Rules")),
             output: Some(tmp.path().join("out/request.md")),
@@ -224,6 +240,7 @@ mod tests {
         .unwrap();
         let c = TagAudit {
             queue: None,
+            from: None,
             max_chars: None,
             prompt: None,
             output: None,
@@ -236,6 +253,55 @@ mod tests {
         let written = fs::read_to_string(tmp.path().join("o/r.md")).unwrap();
         assert!(written.starts_with("# File rules"), "{written}");
         assert!(log.contains("/9k chars"), "{log}");
+    }
+
+    #[test]
+    fn from_reviews_note_candidates_and_unknown_tags() {
+        let tmp = TempDir::new("audit-from");
+        tmp.write(
+            "kb/a.md",
+            "---\ntitle: A\ndescription: D\ntags: [sqlite3, Free Form]\nx-candidates: [actor-model]\n---\nbody",
+        );
+        tmp.write("kb/b.md", "---\ntitle: B\ntags: [sqlite]\n---\n");
+        tmp.write("kb/index.md", "# no frontmatter\n");
+        let vocab: VocabFile =
+            serde_yaml::from_str("tags:\n  - canonical: sqlite\n    aliases: [sqlite3]\n").unwrap();
+        let mut c = cmd(&tmp, true);
+        c.queue = None;
+        c.from = Some(tmp.path().join("kb"));
+        let (mut out, mut log) = (Vec::new(), Vec::new());
+        c.execute(&vocab, &ConfigFile::default(), &mut out, &mut log)
+            .unwrap();
+        let (out, log) = (
+            String::from_utf8(out).unwrap(),
+            String::from_utf8(log).unwrap(),
+        );
+        assert!(out.contains("actor-model:1 [1]"), "{out}");
+        assert!(out.contains("free-form:1 [1]"), "{out}");
+        assert!(
+            !out.contains("sqlite3:"),
+            "known alias is not reviewed: {out}"
+        );
+        // b.md has only known tags: not a document of the review.
+        assert!(
+            log.contains("[TAG-AUDIT] 2 notes, 1 documents, 2 terms"),
+            "{log}"
+        );
+    }
+
+    #[test]
+    fn from_must_be_a_folder() {
+        let tmp = TempDir::new("audit-from-bad");
+        let mut c = cmd(&tmp, true);
+        c.queue = None;
+        c.from = Some(tmp.path().join("missing"));
+        let r = c.execute(
+            &VocabFile::default(),
+            &ConfigFile::default(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        assert!(r.unwrap_err().to_string().contains("is not a folder"));
     }
 
     #[test]

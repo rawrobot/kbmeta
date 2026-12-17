@@ -5,8 +5,11 @@
 //! `languages` lists become tags or candidates, and the keys go away).
 //!
 //! Per note:
-//! - `tags` are kept; known spellings become canonical. A tag already on
-//!   the note is a past decision, so it gets no evidence check.
+//! - `tags` hold vocabulary terms only: known spellings become canonical
+//!   (no evidence check: a tag on the note is a past decision), unknown
+//!   tags become `x-candidates`, rejected ones go. Run the vocabulary
+//!   review (`tag-audit --from`) first, or free-form tags all turn into
+//!   candidates.
 //! - `x-candidates` and the legacy lists are classified like a fresh `run`
 //!   reply ([`CompiledVocab::classify`], evidence from the body, no caps):
 //!   known terms join `tags`, the rest become `x-candidates`. Terms already
@@ -21,7 +24,7 @@
 use crate::pipeline::collect_markdown;
 use crate::pipeline::stage::{CLIPPER_KEYS, clip_from_mapping, split_frontmatter};
 use crate::vocab::mention::MentionText;
-use crate::vocab::{CompiledVocab, VocabFile, tag_slug};
+use crate::vocab::{CompiledVocab, VocabFile};
 use anyhow::{Context, Result, bail};
 use clap::Args;
 use serde_yaml::{Mapping, Value};
@@ -127,22 +130,26 @@ fn retag(path: &Path, vocab: &CompiledVocab, write: bool) -> Result<Outcome> {
 /// place of the first term key (else goes last), and `tags`, if the note had
 /// none, goes after `description` (else after `title`, else last).
 fn retag_header(header: &Mapping, vocab: &CompiledVocab, body: &MentionText) -> Mapping {
-    // Existing tags: canonical spelling if known, else as written.
+    // Existing tags: canonical if known. Unknown ones are classified with
+    // the candidates below: they become candidates (rejected ones go),
+    // and known tags inside a compound (`petalinux-cache`) are
+    // found as `run` finds them.
     let mut tags: Vec<String> = Vec::new();
+    let mut terms: Vec<String> = Vec::new();
     for tag in strings(header.get("tags")) {
-        let tag = vocab.resolve(&tag).map_or(tag, str::to_string);
-        if !tags.contains(&tag) {
-            tags.push(tag);
+        match vocab.resolve(&tag) {
+            Some(canonical) if !tags.iter().any(|t| t == canonical) => {
+                tags.push(canonical.to_string())
+            }
+            Some(_) => {}
+            None => terms.push(tag), // rejected ones are dropped by classify
         }
     }
-    let terms: Vec<String> = TERM_KEYS
-        .iter()
-        .flat_map(|k| strings(header.get(*k)))
-        .collect();
+    terms.extend(TERM_KEYS.iter().flat_map(|k| strings(header.get(*k))));
     let sorted = vocab.classify(&terms, body, usize::MAX, usize::MAX);
-    let mut have: HashSet<String> = tags.iter().map(|t| tag_slug(t)).collect();
+    let mut have: HashSet<String> = tags.iter().cloned().collect();
     for tag in sorted.known {
-        if have.insert(tag_slug(&tag)) {
+        if have.insert(tag.clone()) {
             tags.push(tag);
         }
     }
@@ -281,22 +288,32 @@ rejected:
                 "generated"
             ]
         );
-        // Existing tags kept (sqlite3 canonicalized, no evidence needed);
+        // sqlite3 canonicalized (existing tag: no evidence needed);
         // version-control known with no evidence needed (no kind).
-        assert_eq!(
-            strings(out.get("tags")),
-            ["old-tag", "sqlite", "version-control"]
-        );
-        // old-tag: already a tag; misc: rejected; rust: no evidence.
-        assert_eq!(strings(out.get("x-candidates")), ["tokio"]);
+        assert_eq!(strings(out.get("tags")), ["sqlite", "version-control"]);
+        // old-tag: unknown tag demoted (once); misc: rejected; rust: no
+        // evidence.
+        assert_eq!(strings(out.get("x-candidates")), ["old-tag", "tokio"]);
     }
 
     #[test]
     fn candidate_the_vocab_now_knows_is_promoted() {
         let h = header("title: T\ntags:\n- a\nx-candidates:\n- rust\n- tokio\n");
         let out = retag_header(&h, &vocab(), &MentionText::new("```rust\nfn x() {}\n```"));
-        assert_eq!(strings(out.get("tags")), ["a", "rust"]);
-        assert_eq!(strings(out.get("x-candidates")), ["tokio"]);
+        assert_eq!(strings(out.get("tags")), ["rust"]);
+        assert_eq!(strings(out.get("x-candidates")), ["a", "tokio"]);
+    }
+
+    #[test]
+    fn unknown_tags_demoted_rejected_dropped_compound_split() {
+        let h = header("title: T\ntags:\n- Misc\n- Free Form\n- sqlite-cache\n- sqlite\n");
+        let out = retag_header(&h, &vocab(), &MentionText::new("uses SQLite"));
+        // sqlite once (existing + found inside sqlite-cache).
+        assert_eq!(strings(out.get("tags")), ["sqlite"]);
+        assert_eq!(
+            strings(out.get("x-candidates")),
+            ["free-form", "sqlite-cache"]
+        );
     }
 
     #[test]
@@ -374,7 +391,7 @@ rejected:
         let text = fs::read_to_string(&p).unwrap();
         assert_eq!(
             text,
-            "---\ntitle: T\ntags:\n- a\nx-candidates:\n- tokio\n---\n\n# T\n\nbody\n"
+            "---\ntitle: T\ntags: []\nx-candidates:\n- a\n- tokio\n---\n\n# T\n\nbody\n"
         );
 
         let out = run(false);
