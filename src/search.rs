@@ -224,7 +224,13 @@ struct NoteHeader {
     #[serde(default, deserialize_with = "lenient_list")]
     tags: Vec<String>,
     /// Unknown terms of the note: searchable too, they describe it.
-    #[serde(default, deserialize_with = "lenient_list")]
+    /// `candidates` in notes staged before the `x-` prefix.
+    #[serde(
+        default,
+        rename = "x-candidates",
+        alias = "candidates",
+        deserialize_with = "lenient_list"
+    )]
     candidates: Vec<String>,
     // Old four-field notes.
     #[serde(default, deserialize_with = "lenient_list")]
@@ -621,6 +627,16 @@ mod tests {
         assert_eq!(r.hits[0].matches, ["cand:linux"]);
         let r = search(&Query::parse("-windows", &v), &[tmp.path().into()], &v);
         assert_eq!(names(&r, &tmp), ["cand.md", "title.md"]);
+    }
+
+    #[test]
+    fn prefixed_and_legacy_candidate_keys_both_search() {
+        let tmp = TempDir::new("search-xcand");
+        note(&tmp, "new.md", "title: X\nx-candidates: [tokio]");
+        note(&tmp, "old.md", "title: Y\ncandidates: [tokio]");
+        let v = vocab();
+        let r = search(&Query::parse("+tokio", &v), &[tmp.path().into()], &v);
+        assert_eq!(names(&r, &tmp), ["new.md", "old.md"]);
     }
 
     #[test]

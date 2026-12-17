@@ -9,7 +9,7 @@ answer the question from them, and never to change any file.
 - Run every command from the knowledge-base root: the folder that holds
   `.kb-meta/`. Elsewhere, add `--root <kb-root>` to `kb-meta`.
 - Notes are Markdown files with YAML frontmatter: `type`, `title`,
-  `description`, `tags` (controlled vocabulary), `candidates` (terms not
+  `description`, `tags` (controlled vocabulary), `x-candidates` (terms not
   in the vocabulary yet). The body follows.
 - `.kb-meta/vocab/vocab.yaml` lists every tag (`canonical`) and its
   synonyms (`aliases`). Read it to pick exact tags.

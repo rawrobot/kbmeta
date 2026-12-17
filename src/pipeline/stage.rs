@@ -59,29 +59,44 @@ impl LlmResponse {
 }
 
 /// YAML frontmatter written at the top of every staged note. Field order
-/// here is the order in the file.
+/// here is the order in the file: OKF standard keys in canonical order
+/// (`type, title, description, tags, generated`, then `verified` added by
+/// `mark-verified`; `okf lint` L2), our extension keys after them, with the
+/// `x-` prefix OKF reserves for extensions.
 #[derive(Debug, Serialize)]
 struct Frontmatter {
     r#type: DocType,
     title: String,
     description: String,
-    timestamp: String,
-    generated: &'static str,
+    tags: Vec<String>,
+    generated: Generated,
     /// Fingerprint of the exact source text this note was produced from (see
     /// [`source_hash`]). [`Stage::open`] reads it back to detect sources
     /// that are already staged.
+    #[serde(rename = "x-source_hash")]
     source_hash: String,
-    tags: Vec<String>,
     /// Unknown terms awaiting vocabulary review. Left out when empty.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(rename = "x-candidates", skip_serializing_if = "Vec::is_empty")]
     candidates: Vec<String>,
 }
+
+/// OKF v0.2 provenance (§5.2): who produced the note and when. `by` is
+/// `<kind>:<name>`; OKF kinds are `human`, `team` and `process`.
+#[derive(Debug, Serialize)]
+struct Generated {
+    by: &'static str,
+    at: String,
+}
+
+/// OKF actor that stages notes.
+const GENERATED_BY: &str = "process:kb-meta";
 
 /// The only frontmatter field `Stage::open` needs from existing notes. Every
 /// other key is ignored, so hand-edited notes still parse.
 #[derive(Debug, Deserialize)]
 struct StagedHeader {
-    #[serde(default)]
+    /// `source_hash` in notes staged before the `x-` prefix.
+    #[serde(default, rename = "x-source_hash", alias = "source_hash")]
     source_hash: Option<String>,
 }
 
@@ -178,8 +193,10 @@ impl Stage {
             r#type: parsed.r#type,
             title: parsed.title.trim().into(),
             description: parsed.description.trim().into(),
-            timestamp: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-            generated: "agent",
+            generated: Generated {
+                by: GENERATED_BY,
+                at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+            },
             source_hash: hash.clone(),
             tags: tags.known,
             candidates: tags.candidates,
@@ -215,7 +232,7 @@ impl Stage {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             self.append_candidates(QueueLine {
-                timestamp: &fm.timestamp,
+                timestamp: &fm.generated.at,
                 source_hash: &hash,
                 note: &note,
                 title: &fm.title,
@@ -470,7 +487,7 @@ tags:
             ["version-control", "sqlite", "rust"]
         );
         assert_eq!(
-            yaml_list(&fm["candidates"]),
+            yaml_list(&fm["x-candidates"]),
             ["message-passing", "kafka", "tokio"]
         );
         // Only tags: no old fields.
@@ -502,7 +519,7 @@ tags:
         let out = stage.ingest(response, "about postgres", &vocab()).unwrap();
         let fm = frontmatter(&out);
         assert!(yaml_list(&fm["tags"]).is_empty(), "{fm:?}");
-        assert!(fm.get("candidates").is_none());
+        assert!(fm.get("x-candidates").is_none());
     }
 
     #[test]
@@ -567,6 +584,19 @@ tags:
     }
 
     #[test]
+    fn note_with_unprefixed_source_hash_is_still_found() {
+        let tmp = TempDir::new("dedup-legacy");
+        let p = tmp.write(
+            "stage/old.md",
+            &format!(
+                "---\ntitle: x\nsource_hash: {}\n---\nbody",
+                source_hash("doc")
+            ),
+        );
+        assert_eq!(open(&tmp).find_source("doc"), Some(p.as_path()));
+    }
+
+    #[test]
     fn staged_source_is_found_within_the_same_batch() {
         let tmp = TempDir::new("dedup-same");
         let mut stage = open(&tmp);
@@ -595,7 +625,20 @@ tags:
         let note = fs::read_to_string(out).unwrap();
         assert!(!note.contains("title: old"), "{note}");
         assert!(note.ends_with("---\n\n# Body\n"), "{note}");
-        assert!(note.contains(&format!("source_hash: {}", source_hash(doc))));
+        assert!(note.contains(&format!("x-source_hash: {}", source_hash(doc))));
+    }
+
+    #[test]
+    fn generated_is_okf_v02_by_at_mapping() {
+        let tmp = TempDir::new("generated");
+        let out = open(&tmp).ingest(&reply("g"), "text", &vocab()).unwrap();
+        let note = fs::read_to_string(out).unwrap();
+        let (fm, _) = split_frontmatter(&note).unwrap();
+        let fm: serde_yaml::Value = serde_yaml::from_str(fm).unwrap();
+        assert_eq!(fm["generated"]["by"], "process:kb-meta");
+        let at = fm["generated"]["at"].as_str().unwrap();
+        assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
+        assert!(fm.get("timestamp").is_none(), "{note}");
     }
 
     #[test]

@@ -78,19 +78,20 @@ A processed note looks like this:
 type: Note
 title: 10 Modern CLI Tools Worth Adding to Your Workflow
 description: A guide to 10 modern CLI tools that enhance workflow efficiency.
-timestamp: 2026-12-13T12:47:43Z
-generated: agent
-source_hash: fnv1a64:333b8b25de7bc496
 tags:
 - command-line
-candidates:
+generated:
+  by: process:kb-meta
+  at: 2026-12-13T12:47:43Z
+x-source_hash: fnv1a64:333b8b25de7bc496
+x-candidates:
 - workflow-optimization
 ---
 ```
 
 The model proposes tags; the code classifies them. A tag found in
 `vocab.yaml` (as `canonical` or one of its `aliases`) goes to `tags` in its
-canonical spelling. Anything else goes to `candidates` and to the review
+canonical spelling. Anything else goes to `x-candidates` and to the review
 queue. Known `tool` and `language` tags are kept only if the document
 mentions them.
 
