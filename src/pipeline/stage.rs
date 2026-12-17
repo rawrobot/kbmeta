@@ -60,16 +60,22 @@ impl LlmResponse {
 
 /// YAML frontmatter written at the top of every staged note. Field order
 /// here is the order in the file: OKF standard keys in canonical order
-/// (`type, title, description, tags, generated`, then `verified` added by
-/// `mark-verified`; `okf lint` L2), our extension keys after them, with the
-/// `x-` prefix OKF reserves for extensions.
+/// (`type, title, description, tags, status, generated, sources`; `okf lint`
+/// L2), our extension keys after them, with the `x-` prefix OKF reserves
+/// for extensions. `mark-verified` appends `verified` later.
 #[derive(Debug, Serialize)]
 struct Frontmatter {
     r#type: DocType,
     title: String,
     description: String,
     tags: Vec<String>,
+    /// OKF lifecycle: always [`STATUS`]; a human promotes it after review.
+    status: &'static str,
     generated: Generated,
+    /// Where the note came from (OKF §5.1), taken from clipper frontmatter
+    /// (see [`clip_metadata`]). Left out when the source had no URL.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<Source>,
     /// Fingerprint of the exact source text this note was produced from (see
     /// [`source_hash`]). [`Stage::open`] reads it back to detect sources
     /// that are already staged.
@@ -90,6 +96,89 @@ struct Generated {
 
 /// OKF actor that stages notes.
 const GENERATED_BY: &str = "process:kb-meta";
+
+/// OKF `status` of a staged note: machine-written, not reviewed yet.
+const STATUS: &str = "draft";
+
+/// One OKF `sources` entry (§5.1). Only `resource` is required.
+#[derive(Debug, Serialize, PartialEq)]
+struct Source {
+    resource: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_modified: Option<String>,
+}
+
+/// What we keep from a web clipper's frontmatter on the source document.
+#[derive(Debug, Default, PartialEq)]
+struct Clip {
+    /// The article's own title; preferred over the LLM's.
+    title: Option<String>,
+    source: Option<Source>,
+}
+
+/// Read clipper metadata from a source's frontmatter YAML: `title`, `url`
+/// (or `source_url`), `author` and `date_published`. Every other key
+/// (`description`, `source`, `date_saved`, `word_count`...) is dropped: the
+/// LLM writes the description, and the rest has no OKF home. Values that
+/// aren't non-empty strings are ignored, and so is unparsable YAML.
+fn clip_metadata(yaml: &str) -> Clip {
+    let Ok(map) = serde_yaml::from_str::<serde_yaml::Mapping>(yaml) else {
+        return Clip::default();
+    };
+    let get = |keys: &[&str]| {
+        keys.iter().find_map(|k| {
+            let s = map.get(*k)?.as_str()?.trim();
+            (!s.is_empty()).then(|| s.to_string())
+        })
+    };
+    let title = get(&["title"]);
+    let source = get(&["url", "source_url"]).map(|resource| Source {
+        resource,
+        title: title.clone(),
+        author: get(&["author"]).and_then(|a| author_actor(&a)),
+        last_modified: get(&["date_published"]).and_then(|d| utc_timestamp(&d)),
+    });
+    Clip { title, source }
+}
+
+/// A clipper's author name as an OKF actor (§7): `Arham Ali` becomes
+/// `human:arham-ali` (OKF ids have no spaces). A value that already looks
+/// like `<kind>:<id>` is kept. `None` if nothing usable is left.
+fn author_actor(name: &str) -> Option<String> {
+    if let Some((kind, id)) = name.split_once(':')
+        && !kind.is_empty()
+        && kind.chars().all(|c| c.is_ascii_lowercase())
+        && !id.is_empty()
+        && !id.contains(char::is_whitespace)
+    {
+        return Some(name.to_string());
+    }
+    let slug = name
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    (!slug.is_empty()).then(|| format!("human:{slug}"))
+}
+
+/// A clipper date as an RFC 3339 UTC timestamp, or `None` if it is neither
+/// RFC 3339 nor a plain `YYYY-MM-DD` date.
+fn utc_timestamp(date: &str) -> Option<String> {
+    if let Ok(t) = chrono::DateTime::parse_from_rfc3339(date) {
+        return Some(
+            t.with_timezone(&Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        );
+    }
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        .ok()
+        .map(|d| format!("{d}T00:00:00Z"))
+}
 
 /// The only frontmatter field `Stage::open` needs from existing notes. Every
 /// other key is ignored, so hand-edited notes still parse.
@@ -188,25 +277,27 @@ impl Stage {
             MAX_CANDIDATES,
         );
 
+        // Frontmatter the source already had is replaced by ours, not
+        // merged. Only clipper title and provenance carry over.
+        let (clip, body) = match split_frontmatter(original_md) {
+            Some((yaml, body)) => (clip_metadata(yaml), body.trim_start_matches(['\r', '\n'])),
+            None => (Clip::default(), original_md),
+        };
+
         let hash = source_hash(original_md);
         let fm = Frontmatter {
             r#type: parsed.r#type,
-            title: parsed.title.trim().into(),
+            title: clip.title.unwrap_or_else(|| parsed.title.trim().into()),
             description: parsed.description.trim().into(),
+            status: STATUS,
             generated: Generated {
                 by: GENERATED_BY,
                 at: Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             },
+            sources: clip.source.into_iter().collect(),
             source_hash: hash.clone(),
             tags: tags.known,
             candidates: tags.candidates,
-        };
-
-        // Any frontmatter the source already had is replaced by ours, not
-        // merged: the generated metadata is authoritative for staged notes.
-        let body = match split_frontmatter(original_md) {
-            Some((_, body)) => body.trim_start_matches(['\r', '\n']),
-            None => original_md,
         };
 
         fs::create_dir_all(&self.dir)?;
@@ -620,10 +711,10 @@ tags:
     #[test]
     fn source_frontmatter_is_replaced_and_hash_recorded() {
         let tmp = TempDir::new("body");
-        let doc = "---\ntitle: old\n---\n\n# Body\n";
+        let doc = "---\nstale: old\n---\n\n# Body\n";
         let out = open(&tmp).ingest(&reply("b"), doc, &vocab()).unwrap();
         let note = fs::read_to_string(out).unwrap();
-        assert!(!note.contains("title: old"), "{note}");
+        assert!(!note.contains("stale"), "{note}");
         assert!(note.ends_with("---\n\n# Body\n"), "{note}");
         assert!(note.contains(&format!("x-source_hash: {}", source_hash(doc))));
     }
@@ -639,6 +730,91 @@ tags:
         let at = fm["generated"]["at"].as_str().unwrap();
         assert!(chrono::DateTime::parse_from_rfc3339(at).is_ok(), "{at}");
         assert!(fm.get("timestamp").is_none(), "{note}");
+        assert_eq!(fm["status"], "draft");
+        assert!(fm.get("sources").is_none(), "no url, no sources: {note}");
+    }
+
+    #[test]
+    fn clipper_metadata_becomes_title_and_okf_source() {
+        let tmp = TempDir::new("clip");
+        let doc = "---\ntitle: \"10 GitHub Repos\"\nauthor: \"Arham Ali\"\nsource: \"Medium\"\n\
+            url: \"https://medium.com/x\"\ndate_saved: \"2026-12-12T13:13:33.011Z\"\n\
+            date_published: \"2026-11-28T06:30:12Z\"\nword_count: \"1661\"\n\
+            description: \"Teaser.\"\n---\n# Repos\nbody\n";
+        let out = open(&tmp).ingest(&reply("r"), doc, &vocab()).unwrap();
+        let text = fs::read_to_string(&out).unwrap();
+        let fm = frontmatter(&out);
+        assert_eq!(fm["title"], "10 GitHub Repos", "source title wins");
+        assert_eq!(fm["description"], "D", "LLM description wins");
+        let src = &fm["sources"][0];
+        assert_eq!(src["resource"], "https://medium.com/x");
+        assert_eq!(src["title"], "10 GitHub Repos");
+        assert_eq!(src["author"], "human:arham-ali");
+        assert_eq!(src["last_modified"], "2026-11-28T06:30:12Z");
+        for dropped in ["source", "date_saved", "word_count", "url", "author"] {
+            assert!(fm.get(dropped).is_none(), "{dropped} kept: {text}");
+        }
+        // OKF canonical order (`okf lint` L2).
+        let keys: Vec<_> = fm
+            .as_mapping()
+            .unwrap()
+            .keys()
+            .map(|k| k.as_str().unwrap())
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "type",
+                "title",
+                "description",
+                "tags",
+                "status",
+                "generated",
+                "sources",
+                "x-source_hash"
+            ]
+        );
+        assert!(text.ends_with("---\n\n# Repos\nbody\n"), "{text}");
+    }
+
+    #[test]
+    fn clip_metadata_edge_cases() {
+        // `source_url` alias, date-only, no author.
+        let c = clip_metadata("source_url: https://a.b\ndate_published: 2026-01-02\n");
+        assert_eq!(
+            c.source,
+            Some(Source {
+                resource: "https://a.b".into(),
+                title: None,
+                author: None,
+                last_modified: Some("2026-01-02T00:00:00Z".into()),
+            })
+        );
+        // Title without url: title kept, no source. Non-string url ignored.
+        let c = clip_metadata("title: T\nurl: 5\n");
+        assert_eq!((c.title.as_deref(), c.source), (Some("T"), None));
+        // Bad YAML or a bad date never fails the note.
+        assert_eq!(clip_metadata("[oops"), Clip::default());
+        let c = clip_metadata("url: u\ndate_published: last week\n");
+        assert_eq!(c.source.unwrap().last_modified, None);
+    }
+
+    #[test]
+    fn author_actor_slugifies_names_and_keeps_actors() {
+        assert_eq!(
+            author_actor("Arham Ali").as_deref(),
+            Some("human:arham-ali")
+        );
+        assert_eq!(
+            author_actor("  J. R. Smith ").as_deref(),
+            Some("human:j-r-smith")
+        );
+        assert_eq!(
+            author_actor("team:ga4-docs").as_deref(),
+            Some("team:ga4-docs")
+        );
+        assert_eq!(author_actor("Re: Ali").as_deref(), Some("human:re-ali"));
+        assert_eq!(author_actor("@@").as_deref(), None);
     }
 
     #[test]

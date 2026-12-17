@@ -80,14 +80,28 @@ title: 10 Modern CLI Tools Worth Adding to Your Workflow
 description: A guide to 10 modern CLI tools that enhance workflow efficiency.
 tags:
 - command-line
+status: draft
 generated:
   by: process:kb-meta
   at: 2026-12-13T12:47:43Z
+sources:
+- resource: https://medium.com/@author/10-modern-cli-tools
+  title: 10 Modern CLI Tools Worth Adding to Your Workflow
+  author: human:arham-ali
+  last_modified: 2026-11-28T06:30:12Z
 x-source_hash: fnv1a64:333b8b25de7bc496
 x-candidates:
 - workflow-optimization
 ---
 ```
+
+Frontmatter on the source document is replaced, except what a web clipper
+left there: its `title` beats the model's title, and `url` (or
+`source_url`), `author` and `date_published` become an OKF `sources` entry
+(§5.1; `Arham Ali` becomes `human:arham-ali`). Without a URL there is no
+`sources`. Other clipper keys (`description`, `source`, `date_saved`,
+`word_count`...) are dropped; the model writes the description. New notes
+are `status: draft`.
 
 The model proposes tags; the code classifies them. A tag found in
 `vocab.yaml` (as `canonical` or one of its `aliases`) goes to `tags` in its
