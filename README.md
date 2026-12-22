@@ -38,7 +38,10 @@ kb-meta search "systemd service"
 
 The default `run` engine is a local llama-server. Configure its endpoint in
 `.kb-meta/config.toml` or with `LLAMA_ENDPOINT`. To use `codex exec`, set
-`llm.engine = "codex"` or pass `--engine codex`. To use a reply you got
+`llm.engine = "codex"` or pass `--engine codex`. To use `opencode run` (e.g. a
+free model: `--engine opencode -m opencode/deepseek-v4.1-flash-free`), set
+`llm.engine = "opencode"` or pass `--engine opencode`; for bigger notes raise
+`--max-chars`. To use a reply you got
 elsewhere (e.g. a chat UI), save it as `note.json` next to `note.md` and pass
 `--engine reply`.
 
@@ -194,6 +197,7 @@ since `generated.at` is skipped.
 kb-meta run                         # all of inbox/
 kb-meta run -i inbox/note.md --force
 kb-meta run --engine codex          # `codex exec` instead of llama-server
+kb-meta run --engine opencode       # `opencode run` instead of llama-server
 kb-meta run --engine reply          # no LLM: read note.json next to each note.md
 kb-meta run --prompt article        # select a named prompt alias
 ```

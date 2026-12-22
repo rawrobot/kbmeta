@@ -7,6 +7,7 @@ use crate::pipeline::codex::Codex;
 use crate::pipeline::digest::Digest;
 use crate::pipeline::dump::RequestDump;
 use crate::pipeline::llama::LlamaServer;
+use crate::pipeline::opencode::OpenCode;
 use crate::pipeline::stage::Stage;
 use crate::pipeline::{self, Engine, Outcome, Pipeline};
 use crate::vocab::VocabFile;
@@ -35,7 +36,9 @@ pub struct Run {
     schema: Option<PathBuf>,
 
     /// LLM backend: llama (llama-server over HTTP), codex (`codex exec`,
-    /// its own default model unless --model is given) or reply (no LLM: read
+    /// its own default model unless --model is given), opencode (`opencode run`,
+    /// its own default model unless --model is given, e.g.
+    /// -m opencode/deepseek-v4.1-flash-free) or reply (no LLM: read
     /// the saved JSON reply note.json next to each note.md)
     /// [config: llm.engine; default: llama]
     #[arg(long, value_name = "ENGINE", value_enum)]
@@ -99,6 +102,7 @@ pub struct Run {
 enum LlmEngine {
     Llama,
     Codex,
+    Opencode,
     Reply,
 }
 
@@ -107,6 +111,7 @@ impl LlmEngine {
         match self {
             Self::Llama => "llama",
             Self::Codex => "codex",
+            Self::Opencode => "opencode",
             Self::Reply => "reply",
         }
     }
@@ -119,10 +124,11 @@ pub struct RunSettings {
     pub input: PathBuf,
     pub prompt: PathBuf,
     pub schema: PathBuf,
-    /// `llama`, `codex` or `reply`.
+    /// `llama`, `codex`, `opencode` or `reply`.
     pub engine: String,
-    /// `--model` from the command line only: llm.model belongs to llama.
-    pub codex_model: Option<String>,
+    /// `--model` from the command line only, for codex/opencode:
+    /// llm.model belongs to llama.
+    pub agent_model: Option<String>,
     pub endpoint: String,
     pub api_key: Option<String>,
     pub timeout: u64,
@@ -153,12 +159,12 @@ impl Run {
             cfg.llm.engine.clone(),
             defaults::ENGINE.into(),
         );
-        if !matches!(engine.as_str(), "llama" | "codex" | "reply") {
-            bail!("unknown engine \"{engine}\"; known: codex, llama, reply");
+        if !matches!(engine.as_str(), "llama" | "codex" | "opencode" | "reply") {
+            bail!("unknown engine \"{engine}\"; known: codex, llama, opencode, reply");
         }
         Ok(RunSettings {
             engine,
-            codex_model: self.model.clone(),
+            agent_model: self.model.clone(),
             input: pick(self.input, cfg.paths.inbox.clone(), cfg.at(defaults::INBOX)),
             prompt: cfg.prompt_path(&pick(
                 self.prompt,
@@ -229,7 +235,8 @@ impl RunSettings {
         let schema = VocabFile::load_llm_schema(&self.schema)?;
         let timeout = self.response_timeout();
         let engine = match self.engine.as_str() {
-            "codex" => Engine::Codex(Codex::new(self.codex_model)),
+            "codex" => Engine::Codex(Codex::new(self.agent_model)),
+            "opencode" => Engine::OpenCode(OpenCode::new(self.agent_model)),
             "reply" => Engine::Reply,
             _ => Engine::Llama(
                 LlamaServer::new(&self.endpoint, self.api_key, self.model, timeout)?
@@ -536,13 +543,26 @@ mod tests {
         .unwrap();
         let s = parse_run(&[]).settings(&cfg).unwrap();
         assert_eq!(s.engine, "codex");
-        assert_eq!(s.codex_model, None, "llm.model is llama's, not codex's");
+        assert_eq!(s.agent_model, None, "llm.model is llama's, not codex's");
         let s = parse_run(&["--engine", "llama", "-m", "x"])
             .settings(&cfg)
             .unwrap();
         assert_eq!(
-            (s.engine.as_str(), s.codex_model.as_deref()),
+            (s.engine.as_str(), s.agent_model.as_deref()),
             ("llama", Some("x"))
+        );
+        let cfg = ConfigFile::parse("[llm]\nengine = \"opencode\"\n", Path::new("")).unwrap();
+        let s = parse_run(&["-m", "opencode/x-free"]).settings(&cfg).unwrap();
+        assert_eq!(
+            (s.engine.as_str(), s.agent_model.as_deref()),
+            ("opencode", Some("opencode/x-free"))
+        );
+        assert_eq!(
+            parse_run(&["--engine", "opencode"])
+                .settings(&ConfigFile::default())
+                .unwrap()
+                .engine,
+            "opencode"
         );
         let err = try_parse_run(&["--engine", "gpt"])
             .err()
@@ -550,7 +570,7 @@ mod tests {
             .to_string();
         assert!(err.contains("invalid value 'gpt'"), "{err}");
         assert!(
-            err.contains("possible values: llama, codex, reply"),
+            err.contains("possible values: llama, codex, opencode, reply"),
             "{err}"
         );
     }
