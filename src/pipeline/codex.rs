@@ -66,7 +66,7 @@ impl Codex {
         document: &str,
         schema: &Value,
     ) -> Result<String> {
-        let dir = scratch_dir()?;
+        let dir = scratch_dir("codex")?;
         let result = self.call(&dir, system_prompt, document, schema);
         let _ = fs::remove_dir_all(&dir);
         result
@@ -95,21 +95,27 @@ impl Codex {
             .context("Failed to send the note to codex")?;
         let out = child.wait_with_output().context("codex did not finish")?;
         if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            let tail: Vec<&str> = err.lines().rev().take(5).collect();
-            let tail: Vec<&str> = tail.into_iter().rev().collect();
-            bail!("codex exited with {}: {}", out.status, tail.join(" | "));
+            bail!("codex exited with {}: {}", out.status, stderr_tail(&out.stderr));
         }
         let answer = dir.join("answer.json");
         fs::read_to_string(&answer).with_context(|| format!("codex wrote no answer {:?}", answer))
     }
 }
 
-/// A fresh, empty folder under the system temp dir, unique per call.
-fn scratch_dir() -> Result<PathBuf> {
+/// The last 5 lines of a CLI tool's stderr, joined with ` | `, for errors.
+pub(super) fn stderr_tail(stderr: &[u8]) -> String {
+    let err = String::from_utf8_lossy(stderr);
+    let tail: Vec<&str> = err.lines().rev().take(5).collect();
+    let tail: Vec<&str> = tail.into_iter().rev().collect();
+    tail.join(" | ")
+}
+
+/// A fresh, empty folder under the system temp dir, unique per call;
+/// `tool` names the CLI it is for (`kb-meta-<tool>-<pid>-<n>`).
+pub(super) fn scratch_dir(tool: &str) -> Result<PathBuf> {
     static N: AtomicU64 = AtomicU64::new(0);
     let dir = std::env::temp_dir().join(format!(
-        "kb-meta-codex-{}-{}",
+        "kb-meta-{tool}-{}-{}",
         std::process::id(),
         N.fetch_add(1, Ordering::Relaxed)
     ));

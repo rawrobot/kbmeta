@@ -12,6 +12,7 @@ pub mod codex;
 pub mod digest;
 pub mod dump;
 pub mod llama;
+pub mod opencode;
 pub mod stage;
 
 use crate::config::META_DIR;
@@ -41,6 +42,8 @@ pub enum Outcome {
 pub enum Engine {
     Llama(LlamaServer),
     Codex(codex::Codex),
+    /// `opencode run` per note (e.g. free models via opencode).
+    OpenCode(opencode::OpenCode),
     /// No LLM call: the answer is a saved reply next to the source,
     /// `note.md` -> `note.json` (e.g. pasted from a chat UI).
     Reply,
@@ -58,6 +61,7 @@ impl Engine {
         match self {
             Engine::Llama(l) => l.generate_metadata(system, document, schema),
             Engine::Codex(c) => c.generate_metadata(system, document, schema),
+            Engine::OpenCode(o) => o.generate_metadata(system, document, schema),
             Engine::Reply => {
                 let reply = reply_path(source);
                 fs::read_to_string(&reply)
